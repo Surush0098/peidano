@@ -3,7 +3,7 @@ name: Peidano Daily Products
 on:
   workflow_dispatch:
   schedule:
-    - cron: '30 5 * * *'  # روزانه حدود ۹ صبح تهران
+    - cron: '30 8 * * *'  # روزانه حدود ۱۲ ظهر تهران
 
 permissions:
   contents: write
