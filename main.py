@@ -18,6 +18,13 @@ stage 2 scores survivors individually with the strict absolute rubric.
 EVERY product above the final threshold is posted to Telegram in
 Persian (safety cap 12/day, logged if hit).
 History is saved only for posts Telegram actually accepted.
+
+Backfill mode (PEIDANO_BACKFILL=2026): before daily runs start, examine
+the top 25 products by votes from each COMPLETED month of that year
+(Jan..Nov when run in Dec 2026; ~275 candidates), run the exact same
+two-stage screening/scoring/threshold, and SEND the best (safety cap
+30 posts) to the channel as a curated best-of-year. Real sending
+unless PEIDANO_DRY_RUN=1.
 """
 import json
 import os
@@ -46,6 +53,10 @@ MAX_SURVIVORS = 60           # cap for stage-2 individual scoring
 SCREEN_MIN_IDEA = 5          # generous stage-1 keep threshold (final: 7/6)
 SCREEN_MIN_IRAN = 4
 PEIDANO_DATE = os.environ.get("PEIDANO_DATE", "").strip()  # YYYY-MM-DD, PH Pacific day
+PEIDANO_BACKFILL = os.environ.get("PEIDANO_BACKFILL", "").strip()  # e.g. "2026"
+BACKFILL_TOP_PER_MONTH = 25
+BACKFILL_MAX_SURVIVORS = 80   # stage-2 cap in backfill mode (daily: 60)
+BACKFILL_MAX_POSTS = 30       # safety cap for the whole backfill run
 DRY_RUN = os.environ.get("PEIDANO_DRY_RUN", "").strip() in ("1", "true", "True")
 LOOKBACK_DAYS = 3
 USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel)"
@@ -169,35 +180,23 @@ def ph_day_window(date_str):
     return start, start + timedelta(days=1)
 
 
-def fetch_api():
-    """Official GraphQL API: TOP 300 posts by votes from the last
-    completed Product Hunt day (Pacific), featured or not.
-
-    ~600-1200 products launch daily and only ~30 are featured; a #200
-    product can be more localizable in Iran than #2, so the pool is the
-    top 300 by votes. first: 50 per page, cursor-paginated to 300.
-    """
-    if PEIDANO_DATE:
-        start, end = ph_day_window(PEIDANO_DATE)
-        print(f"TEST MODE: fetching PH day {PEIDANO_DATE}")
-    else:
-        start, end = last_completed_ph_day_window()
-    print(f"PH day window (PT): {start.isoformat()} .. {end.isoformat()}")
+def fetch_api_window(start, end, limit):
+    """Top `limit` posts by votes in [start, end), cursor-paginated."""
     query = """
     query ($after: DateTime!, $before: DateTime!, $cursor: String) {
       posts(order: VOTES, first: 50, after: $cursor,
             postedAfter: $after, postedBefore: $before) {
         pageInfo { hasNextPage endCursor }
         edges { node {
-          id name tagline votesCount commentsCount url website
+          id name slug tagline votesCount commentsCount url website
           createdAt featuredAt
           topics(first: 3) { edges { node { slug } } }
         } }
       }
     }"""
     products, cursor = [], None
-    for _page in range(10):  # 50/page; stop once 300 collected
-        if len(products) >= TOP_PRODUCTS_BY_VOTES:
+    for _page in range(10):
+        if len(products) >= limit:
             break
         variables = {"after": start.isoformat(), "before": end.isoformat(),
                      "cursor": cursor}
@@ -217,6 +216,7 @@ def fetch_api():
             n = edge["node"]
             products.append({
                 "id": f"ph-{n['id']}", "name": n["name"],
+                "slug": n.get("slug") or "",
                 "tagline": n.get("tagline") or "", "url": n.get("url") or "",
                 "website": n.get("website") or "",
                 "votes": n.get("votesCount"),
@@ -230,7 +230,69 @@ def fetch_api():
         if not page_info.get("hasNextPage"):
             break
         cursor = page_info.get("endCursor")
-    return products[:TOP_PRODUCTS_BY_VOTES]
+    return products[:limit]
+
+
+def fetch_api():
+    """Daily mode: TOP 300 posts by votes from the last completed
+    Product Hunt day (Pacific), featured or not. ~600-1200 products
+    launch daily and only ~30 are featured; a #200 product can be
+    more localizable in Iran than #2, so the pool is top 300 by votes.
+    """
+    if PEIDANO_DATE:
+        start, end = ph_day_window(PEIDANO_DATE)
+        print(f"TEST MODE: fetching PH day {PEIDANO_DATE}")
+    else:
+        start, end = last_completed_ph_day_window()
+    print(f"PH day window (PT): {start.isoformat()} .. {end.isoformat()}")
+    return fetch_api_window(start, end, TOP_PRODUCTS_BY_VOTES)
+
+
+def completed_month_windows(year, now=None):
+    """[(label, start, end)] for each completed month of `year` (PT).
+
+    Month window is [1st 00:01 PT, next month 1st 00:01 PT), matching
+    the Product Hunt day boundary. For the current year only months
+    fully in the past are included (run in Dec 2026 -> Jan..Nov).
+    """
+    now_pt = (now or datetime.now(timezone.utc)).astimezone(PACIFIC)
+    if year > now_pt.year:
+        return []
+    last_month = 12 if year < now_pt.year else now_pt.month - 1
+    windows = []
+    for month in range(1, last_month + 1):
+        start = datetime(year, month, 1, 0, 1, tzinfo=PACIFIC)
+        end = (datetime(year + 1, 1, 1, 0, 1, tzinfo=PACIFIC)
+               if month == 12 else
+               datetime(year, month + 1, 1, 0, 1, tzinfo=PACIFIC))
+        windows.append((f"{year}-{month:02d}", start, end))
+    return windows
+
+
+def fetch_backfill(year):
+    """Top 25 by votes from each completed month of `year`, deduped."""
+    windows = completed_month_windows(year)
+    if not windows:
+        raise RuntimeError(f"no completed months in {year} yet")
+    print(f"BACKFILL {year}: {len(windows)} completed months "
+          f"({windows[0][0]}..{windows[-1][0]}), "
+          f"top {BACKFILL_TOP_PER_MONTH} by votes each")
+    products, seen_keys = [], set()
+    for label, start, end in windows:
+        month_products = fetch_api_window(start, end, BACKFILL_TOP_PER_MONTH)
+        kept = 0
+        for prod in month_products:
+            key = prod.get("slug") or prod["id"]
+            if key in seen_keys or prod["id"] in seen_keys:
+                continue
+            seen_keys.add(key)
+            seen_keys.add(prod["id"])
+            prod["backfill_month"] = label
+            products.append(prod)
+            kept += 1
+        print(f"  {label}: fetched={len(month_products)} kept={kept}")
+    print(f"backfill candidates after dedupe: {len(products)}")
+    return products
 
 
 def recent_enough(product):
@@ -295,7 +357,7 @@ def _screen_batch(batch):
     return batch
 
 
-def screen_candidates(candidates):
+def screen_candidates(candidates, max_survivors=MAX_SURVIVORS):
     """Stage 1 over all candidates; returns (survivors, screened_out)."""
     screened = []
     for start in range(0, len(candidates), SCREEN_BATCH_SIZE):
@@ -309,13 +371,13 @@ def screen_candidates(candidates):
     screened_out = [p for p in screened if p not in survivors]
     survivors.sort(key=lambda p: (p["screen_idea"] + p["screen_iran"],
                                   p["votes"] or 0), reverse=True)
-    if len(survivors) > MAX_SURVIVORS:
+    if len(survivors) > max_survivors:
         print(f"WARNING: {len(survivors)} survivors; stage-2 cap "
-              f"{MAX_SURVIVORS} applied, {len(survivors) - MAX_SURVIVORS} "
+              f"{max_survivors} applied, {len(survivors) - max_survivors} "
               f"held back: "
-              + ", ".join(p["name"] for p in survivors[MAX_SURVIVORS:]))
-        screened_out += survivors[MAX_SURVIVORS:]
-        survivors = survivors[:MAX_SURVIVORS]
+              + ", ".join(p["name"] for p in survivors[max_survivors:]))
+        screened_out += survivors[max_survivors:]
+        survivors = survivors[:max_survivors]
     print(f"stage1 screening: {len(candidates)} -> {len(survivors)} survivors "
           f"(keep idea>={SCREEN_MIN_IDEA}, iran>={SCREEN_MIN_IRAN})")
     return survivors, screened_out
@@ -383,10 +445,13 @@ def write_post(p):
         except Exception as e:
             print(f"write failed for {p['name']}: {e}")
             body = f"**{p['name']}**\n{p['tagline']}"
+    month_label = ""
+    if p.get("backfill_month"):
+        month_label = f"\n\n🏆 منتخب {p['backfill_month']} در Product Hunt"
     links = f"\n\n[Product Hunt]({p['url']})" if p["url"] else ""
     if p.get("website"):
         links += f" | [وب‌سایت]({p['website']})"
-    return f"{body}{links}\n@{CHANNEL_USERNAME}"
+    return f"{body}{month_label}{links}\n@{CHANNEL_USERNAME}"
 
 
 # ---------- telegram ----------
@@ -449,7 +514,7 @@ def send_to_telegram(text):
     return all(_send_one(chunk) for chunk in chunks)
 
 
-def select_products(scored):
+def select_products(scored, cap=MAX_POSTS_PER_DAY):
     """Every product above the absolute threshold, best first.
 
     Safety cap only prevents a channel flood on an exceptional day;
@@ -459,12 +524,12 @@ def select_products(scored):
                 if p["idea"] >= MIN_IDEA_SCORE and p["iran"] >= MIN_IRAN_SCORE]
     accepted.sort(key=lambda p: (p["idea"] + p["iran"], p["votes"] or 0),
                   reverse=True)
-    if len(accepted) > MAX_POSTS_PER_DAY:
+    if len(accepted) > cap:
         print(f"WARNING: {len(accepted)} products above threshold; "
-              f"safety cap {MAX_POSTS_PER_DAY} applied, "
-              f"{len(accepted) - MAX_POSTS_PER_DAY} held back: "
-              + ", ".join(p["name"] for p in accepted[MAX_POSTS_PER_DAY:]))
-    return accepted[:MAX_POSTS_PER_DAY]
+              f"safety cap {cap} applied, "
+              f"{len(accepted) - cap} held back: "
+              + ", ".join(p["name"] for p in accepted[cap:]))
+    return accepted[:cap]
 
 
 # ---------- main ----------
@@ -475,23 +540,39 @@ def main():
             "(no RSS fallback); add the Product Hunt developer token "
             "as a GitHub Actions secret named PH_API_TOKEN. "
             "Nothing was posted.")
+    backfill_year = None
+    if PEIDANO_BACKFILL:
+        try:
+            backfill_year = int(PEIDANO_BACKFILL)
+        except ValueError:
+            raise SystemExit(
+                f"ERROR: PEIDANO_BACKFILL={PEIDANO_BACKFILL!r} is not a "
+                "year like 2026. Nothing was posted.")
     seen = load_history()
     try:
-        products = fetch_api()
+        products = (fetch_backfill(backfill_year) if backfill_year
+                    else fetch_api())
     except Exception as e:
         raise SystemExit(
             f"ERROR: Product Hunt API failed ({e}). "
             "No fallback; nothing was posted.")
     print(f"source=api fetched={len(products)}")
 
-    if PEIDANO_DATE or DRY_RUN:
+    if backfill_year:
+        # No lookback filter (old products on purpose); dedupe vs history
+        # unless dry-running a test.
+        candidates = (products if DRY_RUN else
+                      [p for p in products if p["id"] not in seen])
+    elif PEIDANO_DATE or DRY_RUN:
         candidates = products  # test mode: ignore history/lookback
     else:
         candidates = [p for p in products
                       if p["id"] not in seen and recent_enough(p)]
     print(f"new candidates={len(candidates)}")
 
-    survivors, screened_out = screen_candidates(candidates)
+    survivors, screened_out = screen_candidates(
+        candidates,
+        max_survivors=BACKFILL_MAX_SURVIVORS if backfill_year else MAX_SURVIVORS)
 
     scored = []
     for p in survivors:
@@ -500,7 +581,8 @@ def main():
         print(f"  {p['name']}: idea={s['idea']} iran={s['iran']} votes={p['votes']}")
         scored.append(p)  # rate limiter paces Gemini calls
 
-    selected = select_products(scored)
+    selected = select_products(
+        scored, cap=BACKFILL_MAX_POSTS if backfill_year else MAX_POSTS_PER_DAY)
     rejected = screened_out + [p for p in scored if p not in selected]
     print(f"above threshold (idea>={MIN_IDEA_SCORE}, iran>={MIN_IRAN_SCORE}): "
           f"{len(selected)} selected, {len(rejected)} rejected/screened out")
