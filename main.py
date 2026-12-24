@@ -22,6 +22,12 @@ genuinely rejected products; a product whose Gemini scoring failed
 (e.g. invalid API key) is never written to history as REJECTED, so
 it is reconsidered on the next run instead of poisoning history.
 
+Daily Top-9 digest (daily mode only): after the normal selected posts,
+one Telegram message lists the day's top 9 products by votes, each name
+linking to daily/<PH-date>.md in this repo (explicit per-product anchor)
+with a full Persian explanation; the file is committed in the same
+end-of-run push as history, before the digest message is sent.
+
 Backfill mode (PEIDANO_BACKFILL=2026): before daily runs start, examine
 the top 25 products by votes from each COMPLETED month of that year
 (Jan..Nov when run in Dec 2026; ~275 candidates), run the exact same
@@ -61,6 +67,8 @@ PEIDANO_BACKFILL = os.environ.get("PEIDANO_BACKFILL", "").strip()  # e.g. "2026"
 BACKFILL_TOP_PER_MONTH = 25
 BACKFILL_MAX_SURVIVORS = 80   # stage-2 cap in backfill mode (daily: 60)
 BACKFILL_MAX_POSTS = 30       # safety cap for the whole backfill run
+DIGEST_TOP_N = 9              # daily Top-9-by-votes digest (Soroush)
+REPO_BLOB_BASE = "https://github.com/Surush0098/peidano/blob/main"
 DRY_RUN = os.environ.get("PEIDANO_DRY_RUN", "").strip() in ("1", "true", "True")
 LOOKBACK_DAYS = 3
 USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel)"
@@ -133,30 +141,38 @@ def load_history():
     return seen
 
 
-def append_history(rows):
-    """rows: list of (status, product_id, title). One git push at end."""
-    if not rows:
-        return
-    lines = []
-    if os.path.exists(HISTORY_FILE):
-        with open(HISTORY_FILE, encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    lines += [f"{s}\t{pid}\t{title}" for s, pid, title in rows]
-    lines = lines[-5000:]
-    with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+def append_history(rows, extra_files=()):
+    """rows: list of (status, product_id, title). One git push at end.
+
+    extra_files (e.g. the daily Top-9 markdown) ride along in the same
+    commit. Returns True when the push succeeded (or nothing to do).
+    """
+    if not rows and not extra_files:
+        return True
+    if rows:
+        lines = []
+        if os.path.exists(HISTORY_FILE):
+            with open(HISTORY_FILE, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        lines += [f"{s}\t{pid}\t{title}" for s, pid, title in rows]
+        lines = lines[-5000:]
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    message = ("Update history and daily digest" if extra_files
+               else "Update history")
     for attempt in range(3):
         subprocess.run(["git", "config", "--global", "user.email", "bot@github.com"])
         subprocess.run(["git", "config", "--global", "user.name", "Peidano Bot"])
-        subprocess.run(["git", "add", HISTORY_FILE])
-        subprocess.run(["git", "commit", "-m", "Update history"])
+        subprocess.run(["git", "add", HISTORY_FILE, *extra_files])
+        subprocess.run(["git", "commit", "-m", message])
         push = subprocess.run(["git", "push"], capture_output=True, text=True)
         if push.returncode == 0:
-            return
+            return True
         print(f"history push failed (attempt {attempt + 1}), rebasing...")
         subprocess.run(["git", "pull", "--rebase"], capture_output=True, text=True)
         time_module.sleep(3)
     print("WARNING: history push failed after retries")
+    return False
 
 
 # ---------- Product Hunt API ----------
@@ -489,6 +505,134 @@ def write_post(p):
     return f"{strip_emojis(body)}{month_label}{links}\n@{CHANNEL_USERNAME}"
 
 
+# ---------- daily Top-9 digest ----------
+def _anchor_for(product, used):
+    """Stable GitHub anchor id for a product (slug, else product id)."""
+    base = re.sub(r"[^a-z0-9-]", "-",
+                  (product.get("slug") or product["id"]).lower())
+    base = re.sub(r"-+", "-", base).strip("-") or product["id"]
+    anchor, n = base, 2
+    while anchor in used:
+        anchor = f"{base}-{n}"
+        n += 1
+    used.add(anchor)
+    return anchor
+
+
+def _digest_fallback(product):
+    """Persian-starting fallback when Gemini is unavailable/fails."""
+    tagline = strip_emojis(product.get("tagline") or "")
+    one_line = f"توضیح رسمی محصول: {tagline}" if tagline else \
+        "توضیحی برای این محصول ثبت نشده است."
+    full = one_line
+    return {"one_line": one_line, "full": full}
+
+
+def digest_descriptions(top):
+    """One batched Gemini call: one-line + full Persian text per product.
+
+    Any failure falls back to the official tagline per product, so the
+    digest still goes out. No emojis (strip_emojis), paragraphs start
+    with Persian text for correct RTL rendering in Telegram.
+    """
+    if model is None:
+        return [_digest_fallback(p) for p in top]
+    listing = "\n".join(
+        f"{i + 1}. {p['name']} | {p['tagline']} | "
+        f"topics: {', '.join(p['topics'])} | votes: {p['votes']}"
+        for i, p in enumerate(top))
+    prompt = f"""تو سردبیر کانال فارسی Peidano هستی. برای هر یک از {len(top)} محصول برتر
+Product Hunt زیر دو متن فارسی بنویس. فقط از اطلاعات ورودی استفاده کن؛ عدد یا
+واقعیتی خارج از ورودی نساز و حدس قطعی نزن. هیچ ایموجی استفاده نکن و هر بند
+توضیحی را با متن فارسی شروع کن.
+
+برای هر محصول:
+- one_line: یک جمله‌ی فارسی کوتاه که می‌گوید محصول چیست و چه مشکلی را حل می‌کند.
+- full: توضیح کامل در سه بند با این شروع‌ها: «چرا جالب است:» و «فرصت در ایران:»
+  و «مانع اصلی:». در بند فرصت در ایران سخت‌گیر باش: صرفاً قابل ساخت بودن کافی
+  نیست؛ بگو آیا نسخه‌ی ایرانی در ایران نوآورانه است و کاربر دلیل واقعی دارد آن
+  را به نسخه‌ی خارجی ترجیح دهد (نسخه‌ی خارجی در ایران قابل استفاده نیست یا
+  محصول ذاتاً بومی‌سازی می‌خواهد)، یا برعکس کاربر همین نسخه‌ی خارجی، مخصوصاً
+  اگر رایگان/متن‌باز باشد، را استفاده می‌کند و نسخه‌ی ایرانی مزیت ندارد.
+
+محصول‌ها:
+{listing}
+
+فقط یک JSON array برگردان، برای هر محصول دقیقاً یک عضو با شماره‌ی خودش:
+[{{"i": 1, "one_line": "...", "full": "..."}}, ...]"""
+    try:
+        text = gemini_generate(prompt, temperature=0.4)
+        m = re.search(r"\[.*\]", text, re.S)
+        rows = json.loads(m.group(0))
+        by_index = {int(r["i"]): r for r in rows}
+        if len(by_index) != len(top):
+            raise ValueError(f"digest returned {len(by_index)}/{len(top)} rows")
+        descriptions = []
+        for i, p in enumerate(top):
+            row = by_index[i + 1]
+            one_line = " ".join(strip_emojis(str(row["one_line"])).split())
+            full = strip_emojis(str(row["full"]))
+            if not one_line or not full:
+                raise ValueError(f"digest row {i + 1} empty")
+            descriptions.append({"one_line": one_line, "full": full})
+        return descriptions
+    except Exception as e:
+        print(f"WARNING: digest generation failed ({e}); "
+              f"falling back to official taglines")
+        return [_digest_fallback(p) for p in top]
+
+
+def build_daily_markdown(date_str, top, descriptions, anchors):
+    """daily/<date>.md content: full explanation per product + anchor."""
+    parts = [f"# ۹ محصول برتر {date_str} در Product Hunt", ""]
+    for i, (p, desc, anchor) in enumerate(
+            zip(top, descriptions, anchors), start=1):
+        parts.append(f'<a id="{anchor}"></a>')
+        parts.append("")
+        parts.append(f"## {i}. {p['name']}")
+        parts.append("")
+        if p.get("votes") is not None:
+            parts.append(f"رأی در Product Hunt: {p['votes']}")
+            parts.append("")
+        parts.append(desc["full"])
+        parts.append("")
+        links = []
+        if p.get("url"):
+            links.append(f"[Product Hunt]({p['url']})")
+        if p.get("website"):
+            links.append(f"[وب‌سایت]({p['website']})")
+        if links:
+            parts.append(" | ".join(links))
+            parts.append("")
+    return "\n".join(parts).rstrip() + "\n"
+
+
+def build_digest_message(date_str, top, descriptions, anchors):
+    """One Telegram message; each name links to its GitHub explanation."""
+    lines = ["۹ محصول برتر امروز در Product Hunt", ""]
+    for i, (p, desc, anchor) in enumerate(
+            zip(top, descriptions, anchors), start=1):
+        name = re.sub(r"([\[\]])", r"\\\1", p["name"])
+        url = f"{REPO_BLOB_BASE}/daily/{date_str}.md#{anchor}"
+        lines.append(f"{i}. [{name}]({url})")
+        lines.append(desc["one_line"])
+        lines.append("")
+    lines.append(f"@{CHANNEL_USERNAME}")
+    return "\n".join(lines)
+
+
+def prepare_digest(products, date_str):
+    """(relative_path, markdown, telegram_message) for the Top-9 digest."""
+    top = sorted(products, key=lambda p: p.get("votes") or 0,
+                 reverse=True)[:DIGEST_TOP_N]
+    descriptions = digest_descriptions(top)
+    used = set()
+    anchors = [_anchor_for(p, used) for p in top]
+    markdown = build_daily_markdown(date_str, top, descriptions, anchors)
+    message = build_digest_message(date_str, top, descriptions, anchors)
+    return f"daily/{date_str}.md", markdown, message
+
+
 # ---------- telegram ----------
 TELEGRAM_TEXT_LIMIT = 4096
 
@@ -598,6 +742,8 @@ def main():
             f"ERROR: Product Hunt API failed ({e}). "
             "No fallback; nothing was posted.")
     print(f"source=api fetched={len(products)}")
+    ph_date_str = (PEIDANO_DATE or
+                   last_completed_ph_day_window()[0].date().isoformat())
 
     if backfill_year:
         # No lookback filter (old products on purpose); dedupe vs history
@@ -642,6 +788,15 @@ def main():
         for p in selected:
             print("\n----- DRY RUN POST -----")
             print(write_post(p))
+        if not backfill_year:
+            try:
+                path, markdown, message = prepare_digest(products, ph_date_str)
+                print(f"\n----- DRY RUN DIGEST (would write {path}) -----")
+                print(markdown)
+                print("----- DRY RUN DIGEST MESSAGE -----")
+                print(message)
+            except Exception as e:
+                print(f"WARNING: digest preparation failed: {e}")
         print(f"\ndone (dry run): would send={len(selected)} "
               f"gemini_calls={GEMINI_LIMITER.call_count}")
         return
@@ -654,7 +809,35 @@ def main():
         else:
             print(f"send failed, will retry next run: {p['name']}")
         time_module.sleep(3)
-    append_history(rows)
+    # Daily Top-9 digest: prepared after the main posts so a digest
+    # failure can never lose them; committed with history BEFORE the
+    # digest message so its GitHub links already resolve when sent.
+    digest_path = digest_message = None
+    if not backfill_year:
+        try:
+            digest_path, markdown, digest_message = prepare_digest(
+                products, ph_date_str)
+            os.makedirs(os.path.dirname(digest_path), exist_ok=True)
+            with open(digest_path, "w", encoding="utf-8") as f:
+                f.write(markdown)
+            print(f"digest written: {digest_path}")
+        except Exception as e:
+            print(f"WARNING: digest preparation failed ({e}); "
+                  f"main posts are unaffected")
+            digest_path = digest_message = None
+    pushed = append_history(
+        rows, extra_files=(digest_path,) if digest_path else ())
+    if digest_message:
+        if not pushed:
+            print("WARNING: digest file push failed; links may not "
+                  "resolve yet, sending digest anyway")
+        try:
+            if send_to_telegram(digest_message):
+                print("sent: daily Top-9 digest")
+            else:
+                print("WARNING: daily Top-9 digest send failed")
+        except Exception as e:
+            print(f"WARNING: daily Top-9 digest send error: {e}")
     print(f"done: sent={sum(1 for r in rows if r[0]=='SENT')} "
           f"rejected={len(rejected)} score_failed={len(score_failed)} "
           f"gemini_calls={GEMINI_LIMITER.call_count}")
