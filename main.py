@@ -39,6 +39,12 @@ account is created fresh per run unless TELEGRAPH_ACCESS_TOKEN is set
 (token kept in memory only, never logged); on Telegraph failure the
 digest name falls back to the Product Hunt URL.
 
+Run modes (PEIDANO_MODE): all (default), digest (Top-9 only, noon
+Tehran; skips screening/scoring/selected, writes no history rows),
+selected (selected Iran posts only, 14:00 Tehran; skips digest).
+Backfill ignores mode. Selected cap 10 is a maximum, not a quota:
+only products above idea>=7/iran>=6 are sent, fewer if fewer pass.
+
 Backfill mode (PEIDANO_BACKFILL=2026): before daily runs start, examine
 the top 25 products by votes from each COMPLETED month of that year
 (Jan..Nov when run in Dec 2026; ~275 candidates), run the exact same
@@ -75,6 +81,7 @@ SCREEN_MIN_IDEA = 5          # generous stage-1 keep threshold (final: 7/6)
 SCREEN_MIN_IRAN = 4
 PEIDANO_DATE = os.environ.get("PEIDANO_DATE", "").strip()  # YYYY-MM-DD, PH Pacific day
 PEIDANO_BACKFILL = os.environ.get("PEIDANO_BACKFILL", "").strip()  # e.g. "2026"
+PEIDANO_MODE = os.environ.get("PEIDANO_MODE", "all").strip().lower() or "all"
 BACKFILL_TOP_PER_MONTH = 25
 BACKFILL_MAX_SURVIVORS = 80   # stage-2 cap in backfill mode (daily: 60)
 BACKFILL_MAX_POSTS = 30       # safety cap for the whole backfill run
@@ -988,6 +995,13 @@ def main():
             raise SystemExit(
                 f"ERROR: PEIDANO_BACKFILL={PEIDANO_BACKFILL!r} is not a "
                 "year like 2026. Nothing was posted.")
+    if PEIDANO_MODE not in ("all", "digest", "selected"):
+        raise SystemExit(
+            f"ERROR: PEIDANO_MODE={PEIDANO_MODE!r} must be all, digest "
+            "or selected. Nothing was posted.")
+    mode = "all" if backfill_year else PEIDANO_MODE
+    print(f"mode={mode}" + (" (backfill ignores PEIDANO_MODE)"
+                             if backfill_year and PEIDANO_MODE != "all" else ""))
     seen = load_history()
     try:
         products = (fetch_backfill(backfill_year) if backfill_year
@@ -999,6 +1013,32 @@ def main():
     print(f"source=api fetched={len(products)}")
     ph_date_str = (PEIDANO_DATE or
                    last_completed_ph_day_window()[0].date().isoformat())
+
+    if mode == "digest":
+        # Noon run: Top-9 only. No screening/scoring/selected posts and
+        # NO history rows, so the 14:00 selected run sees every product.
+        try:
+            digest_path, markdown, digest_message = prepare_digest(
+                products, ph_date_str, create_pages=not DRY_RUN)
+        except Exception as e:
+            raise SystemExit(f"ERROR: digest preparation failed ({e}). "
+                             "Nothing was posted.")
+        if DRY_RUN:
+            print(f"DRY RUN DIGEST (would write {digest_path})")
+            print(markdown); print(digest_message)
+            print(f"done (dry run, digest): gemini_calls="
+                  f"{GEMINI_LIMITER.call_count}")
+            return
+        os.makedirs(os.path.dirname(digest_path), exist_ok=True)
+        with open(digest_path, "w", encoding="utf-8") as f:
+            f.write(markdown)
+        append_history([], extra_files=(digest_path,))
+        ok = send_to_telegram(digest_message)
+        print("sent: daily Top-9 digest" if ok else
+              "WARNING: daily Top-9 digest send failed")
+        print(f"done (digest): sent={1 if ok else 0} "
+              f"gemini_calls={GEMINI_LIMITER.call_count}")
+        return
 
     if backfill_year:
         # No lookback filter (old products on purpose); dedupe vs history
@@ -1043,7 +1083,7 @@ def main():
         for p in selected:
             print("\n----- DRY RUN POST -----")
             print(selected_post(p, create_page=False))
-        if not backfill_year:
+        if not backfill_year and mode != "selected":
             try:
                 path, markdown, message = prepare_digest(
                     products, ph_date_str, create_pages=False)
@@ -1069,7 +1109,7 @@ def main():
     # failure can never lose them; committed with history BEFORE the
     # digest message; digest names link to Telegraph pages.
     digest_path = digest_message = None
-    if not backfill_year:
+    if not backfill_year and mode != "selected":
         try:
             digest_path, markdown, digest_message = prepare_digest(
                 products, ph_date_str)
