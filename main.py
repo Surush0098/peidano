@@ -1,22 +1,22 @@
-"""Peidano revived: daily Product Hunt products worth localizing in Iran.
+"""Peidano: daily Product Hunt products worth localizing in Iran.
 
 Research context (2026): roughly 600-1200 products launch on Product Hunt
-per day, but only ~29-32 (~3%) are "featured" — the curated daily set that
-actually competes for Product of the Day. Reviewing every launch is neither
-feasible nor useful; the featured set is the right candidate pool.
+per day, but only ~29-32 (~3%) are "featured". A product ranked #200 can
+still be far more localizable in Iran than #2, so Soroush chose to examine
+the TOP 300 products by votes each day, featured or not.
 
 Data route (official API only, no scraping, no RSS fallback):
 official Product Hunt GraphQL API v2 (free developer token in
-PH_API_TOKEN): featured posts from the last COMPLETED Product Hunt day.
-The PH day runs on Pacific time and starts at 00:01 PT, so the window is
-[yesterday 00:01 PT, today 00:01 PT), ordered by VOTES, paginated to
-cover all featured posts that day (~30-60). Real votesCount ranking.
-If the token is missing or the API fails, the bot logs a clear error and
-exits without posting anything.
+PH_API_TOKEN): posts from the last COMPLETED Product Hunt day (Pacific
+time, day starts 00:01 PT), ordered by VOTES, cursor-paginated until
+300 products are collected. If the token is missing or the API fails,
+the bot logs a clear error and exits without posting anything.
 
-Candidates are scored by Gemini for idea quality and Iran
-implementability; EVERY product above an absolute quality threshold is posted to Telegram
-in Persian (safety cap 12/day, logged if hit).
+Two-stage Gemini screening (free tier ~15 RPM / ~500 RPD, shared):
+stage 1 screens batches of 25 with a generous absolute rubric;
+stage 2 scores survivors individually with the strict absolute rubric.
+EVERY product above the final threshold is posted to Telegram in
+Persian (safety cap 12/day, logged if hit).
 History is saved only for posts Telegram actually accepted.
 """
 import json
@@ -40,6 +40,11 @@ HISTORY_FILE = "history.txt"
 MAX_POSTS_PER_DAY = 12  # safety cap only; threshold decides normally
 MIN_IDEA_SCORE = 7
 MIN_IRAN_SCORE = 6
+TOP_PRODUCTS_BY_VOTES = 300  # Soroush's choice: examine top 300, not just featured
+SCREEN_BATCH_SIZE = 25       # products per stage-1 Gemini call
+MAX_SURVIVORS = 60           # cap for stage-2 individual scoring
+SCREEN_MIN_IDEA = 5          # generous stage-1 keep threshold (final: 7/6)
+SCREEN_MIN_IRAN = 4
 PEIDANO_DATE = os.environ.get("PEIDANO_DATE", "").strip()  # YYYY-MM-DD, PH Pacific day
 DRY_RUN = os.environ.get("PEIDANO_DRY_RUN", "").strip() in ("1", "true", "True")
 LOOKBACK_DAYS = 3
@@ -165,12 +170,12 @@ def ph_day_window(date_str):
 
 
 def fetch_api():
-    """Official GraphQL API: ALL featured posts of the last completed
-    Product Hunt day (Pacific), ordered by votes, cursor-paginated.
+    """Official GraphQL API: TOP 300 posts by votes from the last
+    completed Product Hunt day (Pacific), featured or not.
 
-    Featured posts are ~29-32/day (~3% of ~600-1200 launches) — the set
-    that competes for Product of the Day and the right pool for idea
-    scouting. first: 50 per page; pagination covers busier days (~60).
+    ~600-1200 products launch daily and only ~30 are featured; a #200
+    product can be more localizable in Iran than #2, so the pool is the
+    top 300 by votes. first: 50 per page, cursor-paginated to 300.
     """
     if PEIDANO_DATE:
         start, end = ph_day_window(PEIDANO_DATE)
@@ -180,7 +185,7 @@ def fetch_api():
     print(f"PH day window (PT): {start.isoformat()} .. {end.isoformat()}")
     query = """
     query ($after: DateTime!, $before: DateTime!, $cursor: String) {
-      posts(featured: true, order: VOTES, first: 50, after: $cursor,
+      posts(order: VOTES, first: 50, after: $cursor,
             postedAfter: $after, postedBefore: $before) {
         pageInfo { hasNextPage endCursor }
         edges { node {
@@ -191,7 +196,9 @@ def fetch_api():
       }
     }"""
     products, cursor = [], None
-    for _page in range(4):  # safety cap: up to 200 featured posts
+    for _page in range(10):  # 50/page; stop once 300 collected
+        if len(products) >= TOP_PRODUCTS_BY_VOTES:
+            break
         variables = {"after": start.isoformat(), "before": end.isoformat(),
                      "cursor": cursor}
         r = requests.post(
@@ -223,7 +230,7 @@ def fetch_api():
         if not page_info.get("hasNextPage"):
             break
         cursor = page_info.get("endCursor")
-    return products
+    return products[:TOP_PRODUCTS_BY_VOTES]
 
 
 def recent_enough(product):
@@ -235,7 +242,85 @@ def recent_enough(product):
     return dt >= datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS)
 
 
-# ---------- AI scoring + writing ----------
+# ---------- AI screening + scoring + writing ----------
+def _screen_batch(batch):
+    """Stage 1: one Gemini call screening a batch of ~25 products.
+
+    Absolute rubric (same anchors as stage 2), generous keep threshold
+    so a good Iran idea is not lost at screening. On any parse/API
+    failure the WHOLE batch is kept (logged), never silently dropped.
+    """
+    if model is None:
+        for p in batch:
+            p["screen_idea"], p["screen_iran"] = 7, 6
+        return batch
+    listing = "\n".join(
+        f"{i + 1}. {p['name']} | {p['tagline']} | "
+        f"topics: {', '.join(p['topics'])} | votes: {p['votes']}"
+        for i, p in enumerate(batch))
+    prompt = f"""تو غربال‌گر کانال Peidano هستی. {len(batch)} محصول Product Hunt زیر را
+فقط بر اساس معیار مطلق ثابت ارزیابی کن؛ نمره‌ی هر محصول مستقل از بقیه باشد،
+نه مقایسه‌ای و نه بر اساس رتبه/رأی (رأی فقط اطلاعات زمینه است).
+
+معیار idea: ۹-۱۰ ایده‌ی واقعاً نو و هیجان‌انگیز؛ ۷-۸ ایده‌ی خوب و متمایز؛
+۵-۶ محصول معمولیِ تکراری؛ ۳-۴ ضعیف یا خیلی نیچ؛ ۰-۲ بی‌ارزش/اسپم.
+معیار iran: ۹-۱۰ به‌راحتی در ایران قابل ساخت با بازار روشن و بدون نمونه‌ی
+جاافتاده‌ی ایرانی؛ ۷-۸ قابل ساخت با کمی بومی‌سازی؛ ۵-۶ شدنی ولی سخت
+(وابستگی پرداخت/سرویس خارجی یا بازار کوچک)؛ ۳-۴ تقریباً نشدنی یا نمونه‌ی
+ایرانی جاافتاده دارد؛ ۰-۲ وابسته به زیرساخت خارجی دست‌نیافتنی.
+مثال لنگر: ابزار AI نو برای کسب‌وکارهای کوچک بدون مشابه ایرانی ≈ 8/8؛
+اپ مدیریت کار معمولی ≈ 5/6؛ سرویس پرداخت آمریکایی ≈ iran 2.
+
+محصول‌ها:
+{listing}
+
+فقط یک JSON array برگردان، برای هر محصول دقیقاً یک عضو با شماره‌ی خودش:
+[{{"i": 1, "idea": عدد, "iran": عدد}}, ...]"""
+    try:
+        text = gemini_generate(prompt, temperature=0.1)
+        m = re.search(r"\[.*\]", text, re.S)
+        rows = json.loads(m.group(0))
+        by_index = {int(r["i"]): r for r in rows}
+        if len(by_index) != len(batch):
+            raise ValueError(f"screen returned {len(by_index)}/{len(batch)} rows")
+        for i, p in enumerate(batch):
+            row = by_index[i + 1]
+            p["screen_idea"] = float(row["idea"])
+            p["screen_iran"] = float(row["iran"])
+    except Exception as e:
+        print(f"WARNING: batch screening failed ({e}); "
+              f"keeping all {len(batch)} products in this batch")
+        for p in batch:
+            p["screen_idea"], p["screen_iran"] = SCREEN_MIN_IDEA, SCREEN_MIN_IRAN
+    return batch
+
+
+def screen_candidates(candidates):
+    """Stage 1 over all candidates; returns (survivors, screened_out)."""
+    screened = []
+    for start in range(0, len(candidates), SCREEN_BATCH_SIZE):
+        batch = candidates[start:start + SCREEN_BATCH_SIZE]
+        screened.extend(_screen_batch(batch))
+        print(f"  screened {min(start + SCREEN_BATCH_SIZE, len(candidates))}"
+              f"/{len(candidates)}")
+    survivors = [p for p in screened
+                 if p["screen_idea"] >= SCREEN_MIN_IDEA
+                 and p["screen_iran"] >= SCREEN_MIN_IRAN]
+    screened_out = [p for p in screened if p not in survivors]
+    survivors.sort(key=lambda p: (p["screen_idea"] + p["screen_iran"],
+                                  p["votes"] or 0), reverse=True)
+    if len(survivors) > MAX_SURVIVORS:
+        print(f"WARNING: {len(survivors)} survivors; stage-2 cap "
+              f"{MAX_SURVIVORS} applied, {len(survivors) - MAX_SURVIVORS} "
+              f"held back: "
+              + ", ".join(p["name"] for p in survivors[MAX_SURVIVORS:]))
+        screened_out += survivors[MAX_SURVIVORS:]
+        survivors = survivors[:MAX_SURVIVORS]
+    print(f"stage1 screening: {len(candidates)} -> {len(survivors)} survivors "
+          f"(keep idea>={SCREEN_MIN_IDEA}, iran>={SCREEN_MIN_IRAN})")
+    return survivors, screened_out
+
+
 def score_product(p):
     if model is None:
         return {"idea": 7, "iran": 6}
@@ -406,17 +491,19 @@ def main():
                       if p["id"] not in seen and recent_enough(p)]
     print(f"new candidates={len(candidates)}")
 
+    survivors, screened_out = screen_candidates(candidates)
+
     scored = []
-    for p in candidates:
+    for p in survivors:
         s = score_product(p)
         p.update(s)
         print(f"  {p['name']}: idea={s['idea']} iran={s['iran']} votes={p['votes']}")
         scored.append(p)  # rate limiter paces Gemini calls
 
     selected = select_products(scored)
-    rejected = [p for p in scored if p not in selected]
+    rejected = screened_out + [p for p in scored if p not in selected]
     print(f"above threshold (idea>={MIN_IDEA_SCORE}, iran>={MIN_IRAN_SCORE}): "
-          f"{len(selected)} selected, {len(rejected)} below")
+          f"{len(selected)} selected, {len(rejected)} rejected/screened out")
 
     if DRY_RUN:
         print("DRY RUN: no Telegram send, no history write")
