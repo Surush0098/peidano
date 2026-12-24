@@ -5,29 +5,25 @@ per day, but only ~29-32 (~3%) are "featured" — the curated daily set that
 actually competes for Product of the Day. Reviewing every launch is neither
 feasible nor useful; the featured set is the right candidate pool.
 
-Data routes (legitimate only, no scraping):
-1. PRIMARY — official Product Hunt GraphQL API v2 (free developer token in
-   PH_API_TOKEN): featured posts from the last COMPLETED Product Hunt day.
-   The PH day runs on Pacific time and starts at 00:01 PT, so the window is
-   [yesterday 00:01 PT, today 00:01 PT), ordered by VOTES, paginated to
-   cover all featured posts that day (~30-60). Real votesCount ranking.
-2. FALLBACK ONLY — official public Atom feed
-   https://www.producthunt.com/feed. APPROXIMATE: latest ~50 feed items
-   (roughly recent featured launches, rolling), with NO votes and NO rank.
-   It is NOT "today's top 50" and does not cover all of a day's launches.
+Data route (official API only, no scraping, no RSS fallback):
+official Product Hunt GraphQL API v2 (free developer token in
+PH_API_TOKEN): featured posts from the last COMPLETED Product Hunt day.
+The PH day runs on Pacific time and starts at 00:01 PT, so the window is
+[yesterday 00:01 PT, today 00:01 PT), ordered by VOTES, paginated to
+cover all featured posts that day (~30-60). Real votesCount ranking.
+If the token is missing or the API fails, the bot logs a clear error and
+exits without posting anything.
 
 Candidates are scored by Gemini for idea quality and Iran
 implementability; only the best few are posted to Telegram in Persian.
 History is saved only for posts Telegram actually accepted.
 """
-import html
 import json
 import os
 import re
 import subprocess
 import time
 from datetime import datetime, time, timedelta, timezone
-from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
 import requests
@@ -35,17 +31,16 @@ import requests
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-PH_API_TOKEN = os.environ.get("PH_API_TOKEN")  # optional, official API
+PH_API_TOKEN = os.environ.get("PH_API_TOKEN")  # required, official API
 CHANNEL_USERNAME = "peidano"
 
-FEED_URL = "https://www.producthunt.com/feed"
 API_URL = "https://api.producthunt.com/v2/api/graphql"
 HISTORY_FILE = "history.txt"
 MAX_POSTS_PER_DAY = 5
 MIN_IDEA_SCORE = 6
 MIN_IRAN_SCORE = 5
 LOOKBACK_DAYS = 3
-USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel; RSS reader)"
+USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel)"
 
 model = None
 if GEMINI_API_KEY:
@@ -93,46 +88,7 @@ def append_history(rows):
     print("WARNING: history push failed after retries")
 
 
-# ---------- data routes ----------
-def parse_atom_feed(xml_text):
-    """Parse Product Hunt Atom feed into product dicts."""
-    ns = {"a": "http://www.w3.org/2005/Atom"}
-    root = ET.fromstring(xml_text)
-    products = []
-    for entry in root.findall("a:entry", ns):
-        title = (entry.findtext("a:title", "", ns) or "").strip()
-        pid = (entry.findtext("a:id", "", ns) or "").strip()
-        published = (entry.findtext("a:published", "", ns) or "").strip()
-        content = entry.findtext("a:content", "", ns) or ""
-        # content html: <p>tagline</p><p><a href=discussion>..</a>|<a href=link>
-        tagline = ""
-        m = re.search(r"<p>\s*(.*?)\s*</p>", content, re.S)
-        if m:
-            tagline = html.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()
-        link = ""
-        m = re.search(r'href="([^"]*producthunt\.com/products/[^"]*)"', content)
-        if m:
-            link = html.unescape(m.group(1)).split("?")[0]
-        if title and pid:
-            products.append({
-                "id": pid, "name": title, "tagline": tagline,
-                "url": link, "website": "", "votes": None,
-                "published": published, "topics": [],
-            })
-    return products
-
-
-def fetch_feed():
-    """FALLBACK ONLY, approximate: latest ~50 feed items, no votes/rank.
-
-    Not the day's top products and not all launches; used only when no
-    PH_API_TOKEN is set or the API fails.
-    """
-    r = requests.get(FEED_URL, headers={"User-Agent": USER_AGENT}, timeout=30)
-    r.raise_for_status()
-    return parse_atom_feed(r.text)
-
-
+# ---------- Product Hunt API ----------
 PACIFIC = ZoneInfo("America/Los_Angeles")
 
 
@@ -291,16 +247,20 @@ def send_to_telegram(text):
 
 # ---------- main ----------
 def main():
+    if not PH_API_TOKEN:
+        raise SystemExit(
+            "ERROR: PH_API_TOKEN is not set. Peidano is API-only "
+            "(no RSS fallback); add the Product Hunt developer token "
+            "as a GitHub Actions secret named PH_API_TOKEN. "
+            "Nothing was posted.")
     seen = load_history()
-    products, source = [], "feed"
-    if PH_API_TOKEN:
-        try:
-            products, source = fetch_api(), "api"
-        except Exception as e:
-            print(f"PH API failed, falling back to APPROXIMATE feed: {e}")
-    if not products:
-        products = fetch_feed()
-    print(f"source={source} fetched={len(products)}")
+    try:
+        products = fetch_api()
+    except Exception as e:
+        raise SystemExit(
+            f"ERROR: Product Hunt API failed ({e}). "
+            "No fallback; nothing was posted.")
+    print(f"source=api fetched={len(products)}")
 
     candidates = [p for p in products
                   if p["id"] not in seen and recent_enough(p)]
