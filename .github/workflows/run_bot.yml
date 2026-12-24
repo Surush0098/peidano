@@ -43,7 +43,7 @@ jobs:
       - env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEIDANO_GEMINI_API_KEY: ${{ secrets.PEIDANO_GEMINI_API_KEY }}
           PH_API_TOKEN: ${{ secrets.PH_API_TOKEN }}
           PEIDANO_BACKFILL: ${{ inputs.backfill }}
           PEIDANO_DATE: ${{ inputs.date }}
