@@ -1,4 +1,2 @@
 requests
 google-generativeai
-playwright
-beautifulsoup4
