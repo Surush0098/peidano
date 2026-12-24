@@ -1,10 +1,20 @@
 """Peidano revived: daily Product Hunt products worth localizing in Iran.
 
+Research context (2026): roughly 600-1200 products launch on Product Hunt
+per day, but only ~29-32 (~3%) are "featured" — the curated daily set that
+actually competes for Product of the Day. Reviewing every launch is neither
+feasible nor useful; the featured set is the right candidate pool.
+
 Data routes (legitimate only, no scraping):
-1. If PH_API_TOKEN is set: official Product Hunt GraphQL API v2,
-   yesterday's posts ordered by votes (real ranking + votesCount).
-2. Otherwise / on API failure: official public Atom feed
-   https://www.producthunt.com/feed (name, tagline, link; no votes).
+1. PRIMARY — official Product Hunt GraphQL API v2 (free developer token in
+   PH_API_TOKEN): featured posts from the last COMPLETED Product Hunt day.
+   The PH day runs on Pacific time and starts at 00:01 PT, so the window is
+   [yesterday 00:01 PT, today 00:01 PT), ordered by VOTES, paginated to
+   cover all featured posts that day (~30-60). Real votesCount ranking.
+2. FALLBACK ONLY — official public Atom feed
+   https://www.producthunt.com/feed. APPROXIMATE: latest ~50 feed items
+   (roughly recent featured launches, rolling), with NO votes and NO rank.
+   It is NOT "today's top 50" and does not cover all of a day's launches.
 
 Candidates are scored by Gemini for idea quality and Iran
 implementability; only the best few are posted to Telegram in Persian.
@@ -16,8 +26,9 @@ import os
 import re
 import subprocess
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from xml.etree import ElementTree as ET
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -112,45 +123,88 @@ def parse_atom_feed(xml_text):
 
 
 def fetch_feed():
+    """FALLBACK ONLY, approximate: latest ~50 feed items, no votes/rank.
+
+    Not the day's top products and not all launches; used only when no
+    PH_API_TOKEN is set or the API fails.
+    """
     r = requests.get(FEED_URL, headers={"User-Agent": USER_AGENT}, timeout=30)
     r.raise_for_status()
     return parse_atom_feed(r.text)
 
 
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def last_completed_ph_day_window(now=None):
+    """[start, end) of the last completed Product Hunt day, Pacific time.
+
+    The PH day starts at 00:01 PT. If it is currently, say, 12:00 Tehran
+    (= 00:30 PT), the last completed PH day is yesterday PT:
+    [yesterday 00:01 PT, today 00:01 PT). Returns aware datetimes.
+    """
+    now_pt = (now or datetime.now(timezone.utc)).astimezone(PACIFIC)
+    today_start = datetime.combine(now_pt.date(), time(0, 1), tzinfo=PACIFIC)
+    if now_pt < today_start:  # before 00:01 PT: PH day hasn't rolled yet
+        today_start -= timedelta(days=1)
+    return today_start - timedelta(days=1), today_start
+
+
 def fetch_api():
-    """Official GraphQL API: recent posts ordered by votes."""
-    after = (datetime.now(timezone.utc) - timedelta(days=LOOKBACK_DAYS))
+    """Official GraphQL API: ALL featured posts of the last completed
+    Product Hunt day (Pacific), ordered by votes, cursor-paginated.
+
+    Featured posts are ~29-32/day (~3% of ~600-1200 launches) — the set
+    that competes for Product of the Day and the right pool for idea
+    scouting. first: 50 per page; pagination covers busier days (~60).
+    """
+    start, end = last_completed_ph_day_window()
+    print(f"PH day window (PT): {start.isoformat()} .. {end.isoformat()}")
     query = """
-    query ($after: DateTime!) {
-      posts(order: VOTES, first: 20, postedAfter: $after) {
+    query ($after: DateTime!, $before: DateTime!, $cursor: String) {
+      posts(featured: true, order: VOTES, first: 50, after: $cursor,
+            postedAfter: $after, postedBefore: $before) {
+        pageInfo { hasNextPage endCursor }
         edges { node {
-          id name tagline votesCount commentsCount url website createdAt
+          id name tagline votesCount commentsCount url website
+          createdAt featuredAt
           topics(first: 3) { edges { node { slug } } }
         } }
       }
     }"""
-    r = requests.post(
-        API_URL,
-        json={"query": query, "variables": {"after": after.isoformat()}},
-        headers={"Authorization": f"Bearer {PH_API_TOKEN}",
-                 "User-Agent": USER_AGENT},
-        timeout=30,
-    )
-    r.raise_for_status()
-    data = r.json()
-    if data.get("errors"):
-        raise RuntimeError(f"PH API errors: {data['errors']}")
-    products = []
-    for edge in data["data"]["posts"]["edges"]:
-        n = edge["node"]
-        products.append({
-            "id": f"ph-{n['id']}", "name": n["name"],
-            "tagline": n.get("tagline") or "", "url": n.get("url") or "",
-            "website": n.get("website") or "", "votes": n.get("votesCount"),
-            "published": n.get("createdAt") or "",
-            "topics": [e["node"]["slug"]
-                       for e in n.get("topics", {}).get("edges", [])],
-        })
+    products, cursor = [], None
+    for _page in range(4):  # safety cap: up to 200 featured posts
+        variables = {"after": start.isoformat(), "before": end.isoformat(),
+                     "cursor": cursor}
+        r = requests.post(
+            API_URL,
+            json={"query": query, "variables": variables},
+            headers={"Authorization": f"Bearer {PH_API_TOKEN}",
+                     "User-Agent": USER_AGENT},
+            timeout=30,
+        )
+        r.raise_for_status()
+        data = r.json()
+        if data.get("errors"):
+            raise RuntimeError(f"PH API errors: {data['errors']}")
+        conn = data["data"]["posts"]
+        for edge in conn["edges"]:
+            n = edge["node"]
+            products.append({
+                "id": f"ph-{n['id']}", "name": n["name"],
+                "tagline": n.get("tagline") or "", "url": n.get("url") or "",
+                "website": n.get("website") or "",
+                "votes": n.get("votesCount"),
+                "comments": n.get("commentsCount"),
+                "published": n.get("createdAt") or "",
+                "featured_at": n.get("featuredAt") or "",
+                "topics": [e["node"]["slug"]
+                           for e in n.get("topics", {}).get("edges", [])],
+            })
+        page_info = conn.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+        cursor = page_info.get("endCursor")
     return products
 
 
@@ -243,7 +297,7 @@ def main():
         try:
             products, source = fetch_api(), "api"
         except Exception as e:
-            print(f"PH API failed, falling back to feed: {e}")
+            print(f"PH API failed, falling back to APPROXIMATE feed: {e}")
     if not products:
         products = fetch_feed()
     print(f"source={source} fetched={len(products)}")
