@@ -17,7 +17,10 @@ stage 1 screens batches of 25 with a generous absolute rubric;
 stage 2 scores survivors individually with the strict absolute rubric.
 EVERY product above the final threshold is posted to Telegram in
 Persian (safety cap 12/day, logged if hit).
-History is saved only for posts Telegram actually accepted.
+History is saved only for posts Telegram actually accepted and for
+genuinely rejected products; a product whose Gemini scoring failed
+(e.g. invalid API key) is never written to history as REJECTED, so
+it is reconsidered on the next run instead of poisoning history.
 
 Backfill mode (PEIDANO_BACKFILL=2026): before daily runs start, examine
 the top 25 products by votes from each COMPLETED month of that year
@@ -419,8 +422,12 @@ def score_product(p):
         data = json.loads(m.group(0))
         return {"idea": float(data["idea"]), "iran": float(data["iran"])}
     except Exception as e:
+        # Scoring failure is NOT a rejection: return None so the caller
+        # keeps the product out of history and it is retried next run.
+        # (A run with an invalid Gemini key once wrote every candidate
+        # to history as REJECTED with fallback 0/0 scores, poisoning it.)
         print(f"score failed for {p['name']}: {e}")
-        return {"idea": 0, "iran": 0}
+        return None
 
 
 def write_post(p):
@@ -581,12 +588,21 @@ def main():
         candidates,
         max_survivors=BACKFILL_MAX_SURVIVORS if backfill_year else MAX_SURVIVORS)
 
-    scored = []
+    scored, score_failed = [], []
     for p in survivors:
         s = score_product(p)
+        if s is None:
+            score_failed.append(p)
+            print(f"  {p['name']}: SCORING FAILED (not rejected, "
+                  f"not written to history; retried next run)")
+            continue
         p.update(s)
         print(f"  {p['name']}: idea={s['idea']} iran={s['iran']} votes={p['votes']}")
         scored.append(p)  # rate limiter paces Gemini calls
+    if score_failed:
+        print(f"WARNING: scoring failed for {len(score_failed)} products "
+              f"(Gemini/API error); they are NOT rejected and NOT in "
+              f"history: " + ", ".join(p["name"] for p in score_failed))
 
     selected = select_products(
         scored, cap=BACKFILL_MAX_POSTS if backfill_year else MAX_POSTS_PER_DAY)
@@ -613,7 +629,8 @@ def main():
         time_module.sleep(3)
     append_history(rows)
     print(f"done: sent={sum(1 for r in rows if r[0]=='SENT')} "
-          f"rejected={len(rejected)} gemini_calls={GEMINI_LIMITER.call_count}")
+          f"rejected={len(rejected)} score_failed={len(score_failed)} "
+          f"gemini_calls={GEMINI_LIMITER.call_count}")
 
 
 if __name__ == "__main__":
