@@ -15,15 +15,16 @@ If the token is missing or the API fails, the bot logs a clear error and
 exits without posting anything.
 
 Candidates are scored by Gemini for idea quality and Iran
-implementability; only the best few are posted to Telegram in Persian.
+implementability; EVERY product above an absolute quality threshold is posted to Telegram
+in Persian (safety cap 12/day, logged if hit).
 History is saved only for posts Telegram actually accepted.
 """
 import json
 import os
 import re
 import subprocess
-import time
-from datetime import datetime, time, timedelta, timezone
+import time as time_module
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import requests
@@ -36,9 +37,11 @@ CHANNEL_USERNAME = "peidano"
 
 API_URL = "https://api.producthunt.com/v2/api/graphql"
 HISTORY_FILE = "history.txt"
-MAX_POSTS_PER_DAY = 5
-MIN_IDEA_SCORE = 6
-MIN_IRAN_SCORE = 5
+MAX_POSTS_PER_DAY = 12  # safety cap only; threshold decides normally
+MIN_IDEA_SCORE = 7
+MIN_IRAN_SCORE = 6
+PEIDANO_DATE = os.environ.get("PEIDANO_DATE", "").strip()  # YYYY-MM-DD, PH Pacific day
+DRY_RUN = os.environ.get("PEIDANO_DRY_RUN", "").strip() in ("1", "true", "True")
 LOOKBACK_DAYS = 3
 USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel)"
 
@@ -48,6 +51,54 @@ if GEMINI_API_KEY:
 
     genai.configure(api_key=GEMINI_API_KEY)
     model = genai.GenerativeModel("gemini-3.5-flash-lite")
+
+
+# ---------- Gemini rate limiting ----------
+# Free tier is roughly 15 requests/minute and ~500/day, shared across
+# Soroush's bots. Stay safely under it: at most ~9 calls/minute.
+class RateLimiter:
+    def __init__(self, min_interval=6.5, clock=None, sleep=None):
+        self.min_interval = min_interval
+        self.clock = clock or time_module.monotonic
+        self.sleep = sleep or time_module.sleep
+        self.last_call_at = None
+        self.call_count = 0
+
+    def wait(self):
+        now = self.clock()
+        if self.last_call_at is not None:
+            delay = self.min_interval - (now - self.last_call_at)
+            if delay > 0:
+                self.sleep(delay)
+                now = self.clock()
+        self.last_call_at = now
+        self.call_count += 1
+
+
+GEMINI_LIMITER = RateLimiter()
+
+
+def gemini_generate(prompt, temperature=0.1):
+    """One Gemini call through the rate limiter, retrying 429s."""
+    last_error = None
+    for attempt in range(4):
+        GEMINI_LIMITER.wait()
+        try:
+            return model.generate_content(
+                prompt,
+                generation_config={"temperature": temperature},
+            ).text
+        except Exception as e:  # SDK raises various error types
+            last_error = e
+            msg = str(e).lower()
+            if "429" in msg or "resource" in msg and "exhaust" in msg or "quota" in msg:
+                backoff = 15 * (2 ** attempt)
+                print(f"Gemini rate limited (attempt {attempt + 1}), "
+                      f"waiting {backoff}s...")
+                time_module.sleep(backoff)
+                continue
+            raise
+    raise last_error
 
 
 # ---------- history ----------
@@ -84,7 +135,7 @@ def append_history(rows):
             return
         print(f"history push failed (attempt {attempt + 1}), rebasing...")
         subprocess.run(["git", "pull", "--rebase"], capture_output=True, text=True)
-        time.sleep(3)
+        time_module.sleep(3)
     print("WARNING: history push failed after retries")
 
 
@@ -106,6 +157,13 @@ def last_completed_ph_day_window(now=None):
     return today_start - timedelta(days=1), today_start
 
 
+def ph_day_window(date_str):
+    """[start, end) for one Product Hunt Pacific day, YYYY-MM-DD."""
+    day = date.fromisoformat(date_str)
+    start = datetime.combine(day, time(0, 1), tzinfo=PACIFIC)
+    return start, start + timedelta(days=1)
+
+
 def fetch_api():
     """Official GraphQL API: ALL featured posts of the last completed
     Product Hunt day (Pacific), ordered by votes, cursor-paginated.
@@ -114,7 +172,11 @@ def fetch_api():
     that competes for Product of the Day and the right pool for idea
     scouting. first: 50 per page; pagination covers busier days (~60).
     """
-    start, end = last_completed_ph_day_window()
+    if PEIDANO_DATE:
+        start, end = ph_day_window(PEIDANO_DATE)
+        print(f"TEST MODE: fetching PH day {PEIDANO_DATE}")
+    else:
+        start, end = last_completed_ph_day_window()
     print(f"PH day window (PT): {start.isoformat()} .. {end.isoformat()}")
     query = """
     query ($after: DateTime!, $before: DateTime!, $cursor: String) {
@@ -177,19 +239,34 @@ def recent_enough(product):
 def score_product(p):
     if model is None:
         return {"idea": 7, "iran": 6}
-    prompt = f"""محصول Product Hunt:
+    prompt = f"""تو داور مستقل کانال Peidano هستی و فقط همین یک محصول را ارزیابی می‌کنی.
 نام: {p['name']}
 توضیح: {p['tagline']}
 موضوع‌ها: {', '.join(p['topics'])}
 
-هدف کانال: پیدا کردن ایده‌هایی که می‌شود در ایران پیاده‌سازی/بومی‌سازی کرد.
-دو امتیاز از ۱۰ بده:
-idea = تازگی و جذابیت خود ایده و محصول
-iran = قابلیت ساخت و استفاده در ایران (بدون نیاز به زیرساخت/مجوز/پرداخت خارجیِ دست‌نیافتنی، بازار ایرانی داشته باشد، نمونه‌ی جاافتاده‌ی ایرانی نداشته باشد)
-محصول‌های غول‌های فناوری، ابزار خیلی تخصصیِ بی‌بازار در ایران، و ایده‌های وابسته به قانون/بانک خارجی امتیاز iran پایین می‌گیرند.
+مهم: نمره مطلق است، نه مقایسه‌ای. این محصول را با هیچ محصول دیگری مقایسه نکن؛
+نمره باید دقیقاً بر اساس معیار ثابت زیر باشد، انگار تنها محصول دنیاست.
+
+معیار idea (تازگی و جذابیت ایده):
+۹-۱۰: ایده واقعاً نو و هیجان‌انگیز؛ دسته‌ی جدید می‌سازد یا مشکل مهمی را به روشی تازه حل می‌کند.
+۷-۸: ایده‌ی خوب و متمایز؛ مشابه دارد ولی زاویه یا اجرای واضحاً بهتری دارد.
+۵-۶: محصول معمولی؛ نسخه‌ی دیگری از چیزهای موجود، بدون تمایز روشن.
+۳-۴: ایده‌ی ضعیف، خیلی نیچ یا تکراری.
+۰-۲: بی‌ارزش، اسپم یا صرفاً تبلیغاتی.
+
+معیار iran (قابلیت ساخت و استفاده در ایران):
+۹-۱۰: به‌راحتی در ایران قابل ساخت است، بازار ایرانی روشن دارد و نمونه‌ی جاافتاده‌ی ایرانی ندارد.
+۷-۸: قابل ساخت است با کمی بومی‌سازی؛ بازار دارد.
+۵-۶: شدنی ولی سخت؛ وابستگی به پرداخت/سرویس خارجی، مجوز یا بازار کوچک.
+۳-۴: تقریباً نشدنی در ایران یا نمونه‌ی جاافتاده‌ی ایرانی دارد.
+۰-۲: وابسته به قانون/بانک/زیرساخت خارجی دست‌نیافتنی، یا محصول غول فناوری.
+
+مثال لنگر: یک ابزار AI نو که کار تکراری کسب‌وکارهای کوچک را خودکار می‌کند و در ایران مشابه ندارد ≈ idea 8, iran 8.
+یک اپ مدیریت کار معمولی دیگر ≈ idea 5, iran 6. سرویس پرداخت آمریکایی ≈ iran 2.
+
 فقط JSON برگردان: {{"idea": عدد, "iran": عدد}}"""
     try:
-        text = model.generate_content(prompt).text
+        text = gemini_generate(prompt, temperature=0.1)
         m = re.search(r"\{.*\}", text, re.S)
         data = json.loads(m.group(0))
         return {"idea": float(data["idea"]), "iran": float(data["iran"])}
@@ -215,9 +292,9 @@ def write_post(p):
 💡 چرا جالب است: ۲ جمله.
 🇮🇷 فرصت در ایران: ۲ جمله درباره‌ی نسخه‌ی ایرانی و بازارش.
 ⚠️ مانع اصلی: ۱ جمله.
-فارسی روان، بدون هشتگ، بدون لینک."""
+فارسی روان، بدون هشتگ، بدون لینک. کل متن حداکثر ۹۰۰ کاراکتر باشد."""
         try:
-            body = model.generate_content(prompt).text.strip()
+            body = gemini_generate(prompt, temperature=0.4).strip()
         except Exception as e:
             print(f"write failed for {p['name']}: {e}")
             body = f"**{p['name']}**\n{p['tagline']}"
@@ -228,10 +305,44 @@ def write_post(p):
 
 
 # ---------- telegram ----------
-def send_to_telegram(text):
+TELEGRAM_TEXT_LIMIT = 4096
+
+
+def split_telegram_text(text, limit=TELEGRAM_TEXT_LIMIT):
+    """Split into <=limit chunks at paragraph/sentence boundaries.
+
+    Never truncates: a long post becomes multiple messages, so no
+    product is lost because of Telegram's character limit. Links at
+    the end of the post stay intact in the final chunk.
+    """
+    if len(text) <= limit:
+        return [text]
+    chunks, current = [], ""
+    for paragraph in text.split("\n\n"):
+        pieces = [paragraph]
+        while len(pieces[-1]) > limit:  # hard-split one huge paragraph
+            cut = pieces[-1].rfind(". ", 0, limit)
+            if cut < limit // 2:
+                cut = pieces[-1].rfind(" ", 0, limit)
+            if cut <= 0:
+                cut = limit
+            pieces = pieces[:-1] + [pieces[-1][:cut + 1], pieces[-1][cut + 1:].lstrip()]
+        for piece in pieces:
+            candidate = f"{current}\n\n{piece}" if current else piece
+            if len(candidate) <= limit:
+                current = candidate
+            else:
+                chunks.append(current)
+                current = piece
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _send_one(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     for parse_mode in ("Markdown", None):
-        payload = {"chat_id": CHANNEL_ID, "text": text[:4096]}
+        payload = {"chat_id": CHANNEL_ID, "text": text}
         if parse_mode:
             payload["parse_mode"] = parse_mode
         try:
@@ -243,6 +354,32 @@ def send_to_telegram(text):
             print(f"telegram error: {e}")
             return False
     return False
+
+
+def send_to_telegram(text):
+    chunks = split_telegram_text(text)
+    if len(chunks) > 1:
+        print(f"post split into {len(chunks)} telegram messages "
+              f"({len(text)} chars)")
+    return all(_send_one(chunk) for chunk in chunks)
+
+
+def select_products(scored):
+    """Every product above the absolute threshold, best first.
+
+    Safety cap only prevents a channel flood on an exceptional day;
+    anything cut by the cap is logged, never silently dropped.
+    """
+    accepted = [p for p in scored
+                if p["idea"] >= MIN_IDEA_SCORE and p["iran"] >= MIN_IRAN_SCORE]
+    accepted.sort(key=lambda p: (p["idea"] + p["iran"], p["votes"] or 0),
+                  reverse=True)
+    if len(accepted) > MAX_POSTS_PER_DAY:
+        print(f"WARNING: {len(accepted)} products above threshold; "
+              f"safety cap {MAX_POSTS_PER_DAY} applied, "
+              f"{len(accepted) - MAX_POSTS_PER_DAY} held back: "
+              + ", ".join(p["name"] for p in accepted[MAX_POSTS_PER_DAY:]))
+    return accepted[:MAX_POSTS_PER_DAY]
 
 
 # ---------- main ----------
@@ -262,8 +399,11 @@ def main():
             "No fallback; nothing was posted.")
     print(f"source=api fetched={len(products)}")
 
-    candidates = [p for p in products
-                  if p["id"] not in seen and recent_enough(p)]
+    if PEIDANO_DATE or DRY_RUN:
+        candidates = products  # test mode: ignore history/lookback
+    else:
+        candidates = [p for p in products
+                      if p["id"] not in seen and recent_enough(p)]
     print(f"new candidates={len(candidates)}")
 
     scored = []
@@ -271,15 +411,21 @@ def main():
         s = score_product(p)
         p.update(s)
         print(f"  {p['name']}: idea={s['idea']} iran={s['iran']} votes={p['votes']}")
-        scored.append(p)
-        time.sleep(1)
+        scored.append(p)  # rate limiter paces Gemini calls
 
-    accepted = [p for p in scored
-                if p["idea"] >= MIN_IDEA_SCORE and p["iran"] >= MIN_IRAN_SCORE]
-    accepted.sort(key=lambda p: (p["idea"] + p["iran"], p["votes"] or 0),
-                  reverse=True)
-    selected = accepted[:MAX_POSTS_PER_DAY]
+    selected = select_products(scored)
     rejected = [p for p in scored if p not in selected]
+    print(f"above threshold (idea>={MIN_IDEA_SCORE}, iran>={MIN_IRAN_SCORE}): "
+          f"{len(selected)} selected, {len(rejected)} below")
+
+    if DRY_RUN:
+        print("DRY RUN: no Telegram send, no history write")
+        for p in selected:
+            print("\n----- DRY RUN POST -----")
+            print(write_post(p))
+        print(f"\ndone (dry run): would send={len(selected)} "
+              f"gemini_calls={GEMINI_LIMITER.call_count}")
+        return
 
     rows = [("REJECTED", p["id"], p["name"]) for p in rejected]
     for p in selected:
@@ -288,10 +434,10 @@ def main():
             print(f"sent: {p['name']}")
         else:
             print(f"send failed, will retry next run: {p['name']}")
-        time.sleep(3)
+        time_module.sleep(3)
     append_history(rows)
     print(f"done: sent={sum(1 for r in rows if r[0]=='SENT')} "
-          f"rejected={len(rejected)}")
+          f"rejected={len(rejected)} gemini_calls={GEMINI_LIMITER.call_count}")
 
 
 if __name__ == "__main__":
