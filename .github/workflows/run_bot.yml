@@ -6,7 +6,7 @@ on:
       backfill:
         description: 'Backfill year (empty = daily mode)'
         required: false
-        default: '2026'
+        default: ''
       date:
         description: 'Product Hunt date YYYY-MM-DD (empty = last completed day)'
         required: false
