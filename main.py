@@ -24,9 +24,12 @@ it is reconsidered on the next run instead of poisoning history.
 
 Daily Top-9 digest (daily mode only): after the normal selected posts,
 one Telegram message lists the day's top 9 products by votes, each name
-linking to daily/<PH-date>.md in this repo (explicit per-product anchor)
-with a full Persian explanation; the file is committed in the same
-end-of-run push as history, before the digest message is sent.
+linking to a Telegraph (telegra.ph) page with image + full Persian
+explanation (Telegram Instant View). daily/<PH-date>.md is still
+committed in the same end-of-run push as a backup archive. Telegraph
+account is created fresh per run unless TELEGRAPH_ACCESS_TOKEN is set
+(token kept in memory only, never logged); on Telegraph failure the
+digest name falls back to the Product Hunt URL.
 
 Backfill mode (PEIDANO_BACKFILL=2026): before daily runs start, examine
 the top 25 products by votes from each COMPLETED month of that year
@@ -69,6 +72,8 @@ BACKFILL_MAX_SURVIVORS = 80   # stage-2 cap in backfill mode (daily: 60)
 BACKFILL_MAX_POSTS = 30       # safety cap for the whole backfill run
 DIGEST_TOP_N = 9              # daily Top-9-by-votes digest (Soroush)
 REPO_BLOB_BASE = "https://github.com/Surush0098/peidano/blob/main"
+TELEGRAPH_API = "https://api.telegra.ph"
+TELEGRAPH_ACCESS_TOKEN = os.environ.get("TELEGRAPH_ACCESS_TOKEN", "").strip()
 DRY_RUN = os.environ.get("PEIDANO_DRY_RUN", "").strip() in ("1", "true", "True")
 LOOKBACK_DAYS = 3
 USER_AGENT = "PeidanoBot/2.0 (personal Telegram channel)"
@@ -200,6 +205,15 @@ def ph_day_window(date_str):
     return start, start + timedelta(days=1)
 
 
+def _product_image(node):
+    """Best image URL: first image media, else thumbnail."""
+    for m in node.get("media") or []:
+        if m.get("type") == "image" and m.get("url"):
+            return m["url"]
+    thumb = node.get("thumbnail") or {}
+    return thumb.get("url") or ""
+
+
 def fetch_api_window(start, end, limit):
     """Top `limit` posts by votes in [start, end), cursor-paginated."""
     query = """
@@ -210,6 +224,8 @@ def fetch_api_window(start, end, limit):
         edges { node {
           id name slug tagline votesCount commentsCount url website
           createdAt featuredAt
+          thumbnail { url }
+          media { type url }
           topics(first: 3) { edges { node { slug } } }
         } }
       }
@@ -245,6 +261,7 @@ def fetch_api_window(start, end, limit):
                 "featured_at": n.get("featuredAt") or "",
                 "topics": [e["node"]["slug"]
                            for e in n.get("topics", {}).get("edges", [])],
+                "image": _product_image(n),
             })
         page_info = conn.get("pageInfo") or {}
         if not page_info.get("hasNextPage"):
@@ -591,6 +608,9 @@ def build_daily_markdown(date_str, top, descriptions, anchors):
         parts.append("")
         parts.append(f"## {i}. {p['name']}")
         parts.append("")
+        if p.get("image"):
+            parts.append("![" + p["name"] + "](" + p["image"] + ")")
+            parts.append("")
         if p.get("votes") is not None:
             parts.append(f"رأی در Product Hunt: {p['votes']}")
             parts.append("")
@@ -607,29 +627,117 @@ def build_daily_markdown(date_str, top, descriptions, anchors):
     return "\n".join(parts).rstrip() + "\n"
 
 
-def build_digest_message(date_str, top, descriptions, anchors):
-    """One Telegram message; each name links to its GitHub explanation."""
+def build_telegraph_nodes(product, desc):
+    """Telegraph content nodes: image, Persian paragraphs, links."""
+    nodes = []
+    if product.get("image"):
+        nodes.append({"tag": "img", "attrs": {"src": product["image"]}})
+    nodes.append({"tag": "p", "children": [desc["one_line"]]})
+    for para in desc["full"].split("\n\n"):
+        para = para.strip()
+        if para:
+            nodes.append({"tag": "p", "children": [strip_emojis(para)]})
+    if product.get("votes") is not None:
+        nodes.append({"tag": "p", "children": [
+            f"رأی در Product Hunt: {product['votes']}"]})
+    link_children = []
+    if product.get("url"):
+        link_children.append({"tag": "a",
+                              "attrs": {"href": product["url"]},
+                              "children": ["Product Hunt"]})
+    if product.get("website"):
+        if link_children:
+            link_children.append(" | ")
+        link_children.append({"tag": "a",
+                              "attrs": {"href": product["website"]},
+                              "children": ["وب‌سایت"]})
+    if link_children:
+        nodes.append({"tag": "p", "children": link_children})
+    nodes.append({"tag": "p", "children": [f"@{CHANNEL_USERNAME}"]})
+    return nodes
+
+
+_telegraph_token = None
+
+
+def telegraph_token():
+    """Env token, else create a fresh Peidano account (memory only)."""
+    global _telegraph_token
+    if TELEGRAPH_ACCESS_TOKEN:
+        return TELEGRAPH_ACCESS_TOKEN
+    if _telegraph_token:
+        return _telegraph_token
+    r = requests.post(f"{TELEGRAPH_API}/createAccount",
+                      data={"short_name": "Peidano",
+                            "author_name": "Peidano"}, timeout=30)
+    r.raise_for_status()
+    data = r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"Telegraph createAccount failed: {data.get('error')}")
+    _telegraph_token = data["result"]["access_token"]  # never logged
+    return _telegraph_token
+
+
+def create_telegraph_page(product, desc):
+    """Create one Telegraph page; return its URL or None on failure."""
+    try:
+        r = requests.post(
+            f"{TELEGRAPH_API}/createPage",
+            data={"access_token": telegraph_token(),
+                  "title": product["name"][:256],
+                  "author_name": "Peidano",
+                  "content": json.dumps(
+                      build_telegraph_nodes(product, desc),
+                      ensure_ascii=False),
+                  "return_content": "false"},
+            timeout=30)
+        r.raise_for_status()
+        data = r.json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error"))
+        return data["result"]["url"]
+    except Exception as e:
+        print(f"WARNING: Telegraph page failed for {product['name']}: {e}")
+        return None
+
+
+def build_digest_message(date_str, top, descriptions, urls):
+    """One Telegram message; each name links to its Telegraph page."""
     lines = ["۹ محصول برتر امروز در Product Hunt", ""]
-    for i, (p, desc, anchor) in enumerate(
-            zip(top, descriptions, anchors), start=1):
+    for i, (p, desc, url) in enumerate(
+            zip(top, descriptions, urls), start=1):
         name = re.sub(r"([\[\]])", r"\\\1", p["name"])
-        url = f"{REPO_BLOB_BASE}/daily/{date_str}.md#{anchor}"
-        lines.append(f"{i}. [{name}]({url})")
+        lines.append(f"{i}. [{name}]({url})" if url else f"{i}. {name}")
         lines.append(desc["one_line"])
         lines.append("")
     lines.append(f"@{CHANNEL_USERNAME}")
     return "\n".join(lines)
 
 
-def prepare_digest(products, date_str):
-    """(relative_path, markdown, telegram_message) for the Top-9 digest."""
+def prepare_digest(products, date_str, create_pages=True):
+    """(relative_path, markdown, telegram_message) for the Top-9 digest.
+
+    Digest names link to Telegraph pages; fallback is the Product Hunt
+    URL (or the GitHub backup anchor). Dry-run creates no pages.
+    """
     top = sorted(products, key=lambda p: p.get("votes") or 0,
                  reverse=True)[:DIGEST_TOP_N]
     descriptions = digest_descriptions(top)
     used = set()
     anchors = [_anchor_for(p, used) for p in top]
     markdown = build_daily_markdown(date_str, top, descriptions, anchors)
-    message = build_digest_message(date_str, top, descriptions, anchors)
+    urls = []
+    for p, desc, anchor in zip(top, descriptions, anchors):
+        url = None
+        if create_pages:
+            url = create_telegraph_page(p, desc)
+            if url:
+                print(f"telegraph: {p['name']} -> {url}")
+        else:
+            print(f"DRY RUN: would create Telegraph page for {p['name']}")
+        urls.append(url or p.get("url") or
+                    f"{REPO_BLOB_BASE}/daily/{date_str}.md#{anchor}")
+    message = build_digest_message(date_str, top, descriptions, urls)
     return f"daily/{date_str}.md", markdown, message
 
 
@@ -790,7 +898,8 @@ def main():
             print(write_post(p))
         if not backfill_year:
             try:
-                path, markdown, message = prepare_digest(products, ph_date_str)
+                path, markdown, message = prepare_digest(
+                    products, ph_date_str, create_pages=False)
                 print(f"\n----- DRY RUN DIGEST (would write {path}) -----")
                 print(markdown)
                 print("----- DRY RUN DIGEST MESSAGE -----")
@@ -811,7 +920,7 @@ def main():
         time_module.sleep(3)
     # Daily Top-9 digest: prepared after the main posts so a digest
     # failure can never lose them; committed with history BEFORE the
-    # digest message so its GitHub links already resolve when sent.
+    # digest message; digest names link to Telegraph pages.
     digest_path = digest_message = None
     if not backfill_year:
         try:
