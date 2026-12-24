@@ -38,7 +38,8 @@ import requests
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 CHANNEL_ID = os.environ.get("CHANNEL_ID")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_API_KEY = (os.environ.get("PEIDANO_GEMINI_API_KEY")
+                  or os.environ.get("GEMINI_API_KEY"))
 PH_API_TOKEN = os.environ.get("PH_API_TOKEN")  # required, official API
 CHANNEL_USERNAME = "peidano"
 
@@ -534,6 +535,12 @@ def select_products(scored, cap=MAX_POSTS_PER_DAY):
 
 # ---------- main ----------
 def main():
+    if not GEMINI_API_KEY:
+        raise SystemExit(
+            "ERROR: PEIDANO_GEMINI_API_KEY is not set. Add the Gemini "
+            "API key as a GitHub Actions secret named "
+            "PEIDANO_GEMINI_API_KEY and pass it in the workflow env. "
+            "Nothing was posted.")
     if not PH_API_TOKEN:
         raise SystemExit(
             "ERROR: PH_API_TOKEN is not set. Peidano is API-only "
