@@ -22,6 +22,11 @@ genuinely rejected products; a product whose Gemini scoring failed
 (e.g. invalid API key) is never written to history as REJECTED, so
 it is reconsidered on the next run instead of poisoning history.
 
+Selected posts: the English product name at the top links to a
+Telegraph page (image + full Persian explanation); on Telegraph
+failure the post falls back to the plain bold name. One Telegraph
+account is shared per run between selected posts and the digest.
+
 Daily Top-9 digest (daily mode only): after the normal selected posts,
 one Telegram message lists the day's top 9 products by votes, each name
 linking to a Telegraph (telegra.ph) page with image + full Persian
@@ -741,6 +746,45 @@ def prepare_digest(products, date_str, create_pages=True):
     return f"daily/{date_str}.md", markdown, message
 
 
+def _desc_from_post(product, post_text):
+    """Derive Telegraph one-line/full text from a written selected post."""
+    lines = []
+    for line in post_text.splitlines():
+        line = line.strip()
+        if not line or line == f"**{product['name']}**":
+            continue
+        if line.startswith("[Product Hunt]") or line.startswith("@"):
+            continue
+        if line.startswith("منتخب "):
+            continue
+        lines.append(line)
+    if not lines:
+        return _digest_fallback(product)
+    one_line = " ".join(lines[0].split())
+    full = "\n\n".join(lines[1:]) or one_line
+    return {"one_line": one_line, "full": full}
+
+
+def selected_post(product, create_page=True):
+    """Selected Iran post; English title links to its Telegraph page.
+
+    Falls back to the plain bold-title post when Telegraph fails, so
+    the post is never lost. Dry-run (create_page=False) creates nothing.
+    """
+    post = write_post(product)
+    if f"**{product['name']}**" not in post:
+        post = f"**{product['name']}**\n{post}"
+    if not create_page:
+        print(f"DRY RUN: would create Telegraph page for {product['name']}")
+        return post
+    url = create_telegraph_page(product, _desc_from_post(product, post))
+    if not url:
+        return post
+    print(f"telegraph: {product['name']} -> {url}")
+    name = re.sub(r"([\[\]])", r"\\\1", product["name"])
+    return post.replace(f"**{product['name']}**", f"[{name}]({url})", 1)
+
+
 # ---------- telegram ----------
 TELEGRAM_TEXT_LIMIT = 4096
 
@@ -895,7 +939,7 @@ def main():
         print("DRY RUN: no Telegram send, no history write")
         for p in selected:
             print("\n----- DRY RUN POST -----")
-            print(write_post(p))
+            print(selected_post(p, create_page=False))
         if not backfill_year:
             try:
                 path, markdown, message = prepare_digest(
@@ -912,7 +956,7 @@ def main():
 
     rows = [("REJECTED", p["id"], p["name"]) for p in rejected]
     for p in selected:
-        if send_to_telegram(write_post(p)):
+        if send_to_telegram(selected_post(p)):
             rows.append(("SENT", p["id"], p["name"]))
             print(f"sent: {p['name']}")
         else:
