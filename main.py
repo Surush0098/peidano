@@ -23,8 +23,11 @@ genuinely rejected products; a product whose Gemini scoring failed
 it is reconsidered on the next run instead of poisoning history.
 
 Selected posts: the English product name at the top links to a
-Telegraph page (image + full Persian explanation); on Telegraph
-failure the post falls back to the plain bold name. One Telegraph
+Telegraph page (image + dedicated EXPANDED Persian explanation,
+much fuller than the short Telegram post; Soroush 2026-12-24);
+on Telegraph failure the post falls back to the plain bold name.
+Products appearing in both selected posts and the Top-9 digest
+share one expanded explanation and one Telegraph page per run. One Telegraph
 account is shared per run between selected posts and the digest.
 
 Daily Top-9 digest (daily mode only): after the normal selected posts,
@@ -639,9 +642,17 @@ def build_telegraph_nodes(product, desc):
         nodes.append({"tag": "img", "attrs": {"src": product["image"]}})
     nodes.append({"tag": "p", "children": [desc["one_line"]]})
     for para in desc["full"].split("\n\n"):
-        para = para.strip()
-        if para:
-            nodes.append({"tag": "p", "children": [strip_emojis(para)]})
+        para = strip_emojis(para.strip())
+        if not para:
+            continue
+        lines = para.split("\n")
+        if lines[0].strip() in EXPANDED_HEADINGS:
+            nodes.append({"tag": "h3", "children": [lines[0].strip()]})
+            rest = "\n".join(lines[1:]).strip()
+            if rest:
+                nodes.append({"tag": "p", "children": [rest]})
+        else:
+            nodes.append({"tag": "p", "children": [para]})
     if product.get("votes") is not None:
         nodes.append({"tag": "p", "children": [
             f"رأی در Product Hunt: {product['votes']}"]})
@@ -683,8 +694,93 @@ def telegraph_token():
     return _telegraph_token
 
 
+EXPANDED_HEADINGS = [
+    "این محصول چیست",
+    "چطور کار می‌کند و امکانات اصلی",
+    "مدل کسب‌وکار و مشتری هدف",
+    "چرا جالب است",
+    "فرصت در ایران",
+    "مانع اصلی و ریسک‌ها",
+    "جمع‌بندی",
+]
+
+# Per-run caches: a product in both selected posts and Top-9 digest
+# gets ONE expanded explanation and ONE Telegraph page.
+_expanded_cache = {}
+_telegraph_page_cache = {}
+
+
+def expanded_explanation(product, fallback_desc):
+    """Dedicated long Persian explanation for the Telegraph page.
+
+    One Gemini call per product (rate limiter applies), ~2500-4000
+    chars across fixed sections. Grounded only in provided info; no
+    invented numbers/facts. Any failure returns the short fallback
+    text so the post/digest is never lost.
+    """
+    key = product["id"]
+    if key in _expanded_cache:
+        return _expanded_cache[key]
+    result = None
+    if model is not None:
+        headings = "\n".join(EXPANDED_HEADINGS)
+        prompt = f"""تو سردبیر کانال فارسی Peidano هستی؛ کانال ایده‌های محصولی دنیا برای اجرا در ایران.
+برای صفحه‌ی تلگراف این محصول یک توضیح کامل و مفصل فارسی بنویس؛ این متن
+محدودیت طول تلگرام را ندارد و باید خیلی کامل‌تر از یک پست کوتاه باشد
+(حدود ۲۵۰۰ تا ۴۰۰۰ کاراکتر).
+
+محصول: {product['name']}
+توضیح رسمی: {product['tagline']}
+موضوع‌ها: {', '.join(product.get('topics') or [])}
+رأی در Product Hunt: {product.get('votes')}
+وب‌سایت: {product.get('website') or 'ثبت نشده'}
+
+قوانین:
+- فقط از اطلاعات بالا استفاده کن؛ هیچ عدد، قیمت، آمار یا واقعیتی خارج از
+  ورودی نساز. هرجا اطلاعات محدود است صریح بنویس «بر اساس اطلاعات موجود»
+  و تحلیل را به‌عنوان برداشت محتمل ارائه کن، نه واقعیت قطعی.
+- هیچ ایموجی استفاده نکن؛ هر بند با متن فارسی شروع شود.
+- دقیقاً همین هفت عنوان را، هر کدام در یک خط جدا و بدون شماره و دونقطه،
+  به همین ترتیب بیاور و زیر هر عنوان یک یا دو بند بنویس:
+{headings}
+- در بخش «فرصت در ایران» سخت‌گیر و مفصل باش: صرفاً قابل ساخت بودن کافی
+  نیست؛ بررسی کن آیا نسخه‌ی ایرانی در ایران نوآورانه و بدون نمونه‌ی
+  جاافتاده‌ی ایرانی است و کاربر دلیل واقعی دارد آن را به نسخه‌ی خارجی
+  ترجیح دهد (نسخه‌ی خارجی در ایران قابل استفاده نیست: پرداخت، تحریم،
+  زبان، داده‌ی محلی؛ یا محصول ذاتاً بومی‌سازی می‌خواهد: محتوای فارسی،
+  مقررات ایران، سرویس محلی)، یا برعکس کاربر همین نسخه‌ی خارجی، مخصوصاً
+  اگر رایگان/متن‌باز باشد، را استفاده می‌کند و نسخه‌ی ایرانی مزیت ندارد.
+  اگر مزیت ایرانی روشن نیست، همین را صادقانه بگو."""
+        try:
+            text = strip_emojis(
+                gemini_generate(prompt, temperature=0.4).strip())
+            found = sum(1 for h in EXPANDED_HEADINGS if h in text)
+            if found >= 5 and len(text) >= 800:
+                result = text
+            else:
+                print(f"WARNING: expanded explanation for "
+                      f"{product['name']} too thin "
+                      f"({found} sections, {len(text)} chars); "
+                      f"using short text on Telegraph page")
+        except Exception as e:
+            print(f"WARNING: expanded explanation failed for "
+                  f"{product['name']}: {e}; using short text")
+    if result is None:
+        result = fallback_desc["full"]
+    _expanded_cache[key] = result
+    return result
+
+
 def create_telegraph_page(product, desc):
-    """Create one Telegraph page; return its URL or None on failure."""
+    """Create one Telegraph page with the EXPANDED explanation.
+
+    Cached per product id: selected ∩ Top-9 reuses the same page.
+    Returns URL or None on failure (caller falls back gracefully).
+    """
+    if product["id"] in _telegraph_page_cache:
+        return _telegraph_page_cache[product["id"]]
+    desc = {"one_line": desc["one_line"],
+            "full": expanded_explanation(product, desc)}
     try:
         r = requests.post(
             f"{TELEGRAPH_API}/createPage",
@@ -700,7 +796,9 @@ def create_telegraph_page(product, desc):
         data = r.json()
         if not data.get("ok"):
             raise RuntimeError(data.get("error"))
-        return data["result"]["url"]
+        url = data["result"]["url"]
+        _telegraph_page_cache[product["id"]] = url
+        return url
     except Exception as e:
         print(f"WARNING: Telegraph page failed for {product['name']}: {e}")
         return None
@@ -742,6 +840,11 @@ def prepare_digest(products, date_str, create_pages=True):
             print(f"DRY RUN: would create Telegraph page for {p['name']}")
         urls.append(url or p.get("url") or
                     f"{REPO_BLOB_BASE}/daily/{date_str}.md#{anchor}")
+        if create_pages and p["id"] in _expanded_cache:
+            desc["full"] = _expanded_cache[p["id"]]
+    if create_pages:
+        markdown = build_daily_markdown(date_str, top, descriptions,
+                                        anchors)
     message = build_digest_message(date_str, top, descriptions, urls)
     return f"daily/{date_str}.md", markdown, message
 
