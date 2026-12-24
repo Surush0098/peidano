@@ -16,7 +16,7 @@ Two-stage Gemini screening (free tier ~15 RPM / ~500 RPD, shared):
 stage 1 screens batches of 25 with a generous absolute rubric;
 stage 2 scores survivors individually with the strict absolute rubric.
 EVERY product above the final threshold is posted to Telegram in
-Persian (safety cap 12/day, logged if hit).
+Persian (at most top 10/day by combined score, held-back logged).
 History is saved only for posts Telegram actually accepted and for
 genuinely rejected products; a product whose Gemini scoring failed
 (e.g. invalid API key) is never written to history as REJECTED, so
@@ -48,7 +48,7 @@ CHANNEL_USERNAME = "peidano"
 
 API_URL = "https://api.producthunt.com/v2/api/graphql"
 HISTORY_FILE = "history.txt"
-MAX_POSTS_PER_DAY = 12  # safety cap only; threshold decides normally
+MAX_POSTS_PER_DAY = 10  # at most top 10/day by combined score
 MIN_IDEA_SCORE = 7
 MIN_IRAN_SCORE = 6
 TOP_PRODUCTS_BY_VOTES = 300  # Soroush's choice: examine top 300, not just featured
@@ -309,6 +309,26 @@ def recent_enough(product):
 
 
 # ---------- AI screening + scoring + writing ----------
+# Strict Iran rubric (Soroush, 2026-12-24): merely being buildable in Iran
+# is NOT enough. A high iran score requires the Iranian version to be
+# innovative there AND users to have a real reason to choose it over the
+# foreign original.
+IRAN_RUBRIC = """معیار iran (ارزش ساخت نسخه‌ی ایرانی؛ سخت‌گیرانه):
+صرفاً «قابل ساخت بودن در ایران» کافی نیست و نمره‌ی بالا نمی‌گیرد. نمره‌ی بالا فقط وقتی است که
+نسخه‌ی ایرانی در ایران نوآورانه باشد، نمونه‌ی جاافتاده‌ی ایرانی نداشته باشد و کاربر ایرانی
+دلیل واقعی داشته باشد نسخه‌ی ایرانی را به نسخه‌ی خارجی ترجیح دهد؛ مثلاً نسخه‌ی خارجی در ایران
+قابل استفاده نیست (پرداخت، تحریم، زبان، نیاز به داده/سرویس محلی) یا محصول ذاتاً به بومی‌سازی
+نیاز دارد (محتوای فارسی، مقررات ایران، سرویس‌های محلی).
+۹-۱۰: در ایران نوآورانه و بدون نمونه‌ی جاافتاده‌ی ایرانی؛ نسخه‌ی خارجی در ایران عملاً قابل
+استفاده نیست یا محصول ذاتاً بومی‌سازی می‌خواهد، پس کاربر نسخه‌ی ایرانی را انتخاب می‌کند.
+۷-۸: نمونه‌ی ایرانی جاافتاده ندارد و بومی‌سازی مزیت روشن می‌سازد (زبان فارسی، پرداخت/داده‌ی
+محلی، یکپارچگی با سرویس‌های ایرانی)؛ کاربر دلیل واقعی برای انتخاب نسخه‌ی ایرانی دارد.
+۵-۶: قابل ساخت است ولی مزیت نسخه‌ی ایرانی نسبت به خارجی کم یا نامطمئن است.
+۳-۴: کاربر ایرانی همین نسخه‌ی خارجی را به‌راحتی استفاده می‌کند و دلیلی برای نسخه‌ی ایرانی
+ندارد؛ مخصوصاً ابزار رایگان/متن‌باز جهانی بدون نیاز به بومی‌سازی (مثل ابزار ذخیره‌ی سایت‌ها که
+متن‌باز است: iran حدود ۳ تا ۴)، یا نمونه‌ی جاافتاده‌ی ایرانی دارد.
+۰-۲: وابسته به قانون/بانک/زیرساخت خارجی دست‌نیافتنی، یا محصول غول فناوری."""
+
 def _screen_batch(batch):
     """Stage 1: one Gemini call screening a batch of ~25 products.
 
@@ -330,12 +350,10 @@ def _screen_batch(batch):
 
 معیار idea: ۹-۱۰ ایده‌ی واقعاً نو و هیجان‌انگیز؛ ۷-۸ ایده‌ی خوب و متمایز؛
 ۵-۶ محصول معمولیِ تکراری؛ ۳-۴ ضعیف یا خیلی نیچ؛ ۰-۲ بی‌ارزش/اسپم.
-معیار iran: ۹-۱۰ به‌راحتی در ایران قابل ساخت با بازار روشن و بدون نمونه‌ی
-جاافتاده‌ی ایرانی؛ ۷-۸ قابل ساخت با کمی بومی‌سازی؛ ۵-۶ شدنی ولی سخت
-(وابستگی پرداخت/سرویس خارجی یا بازار کوچک)؛ ۳-۴ تقریباً نشدنی یا نمونه‌ی
-ایرانی جاافتاده دارد؛ ۰-۲ وابسته به زیرساخت خارجی دست‌نیافتنی.
-مثال لنگر: ابزار AI نو برای کسب‌وکارهای کوچک بدون مشابه ایرانی ≈ 8/8؛
-اپ مدیریت کار معمولی ≈ 5/6؛ سرویس پرداخت آمریکایی ≈ iran 2.
+{IRAN_RUBRIC}
+مثال لنگر: ابزار AI نو برای کسب‌وکارهای کوچک که به داده/پرداخت محلی نیاز دارد و مشابه ایرانی ندارد ≈ 8/8؛
+ابزار متن‌باز ذخیره‌ی سایت‌ها که ایرانی‌ها همین حالا استفاده می‌کنند ≈ iran 3 تا 4؛
+اپ مدیریت کار معمولی ≈ 5/5؛ سرویس پرداخت آمریکایی ≈ iran 2.
 
 محصول‌ها:
 {listing}
@@ -405,15 +423,11 @@ def score_product(p):
 ۳-۴: ایده‌ی ضعیف، خیلی نیچ یا تکراری.
 ۰-۲: بی‌ارزش، اسپم یا صرفاً تبلیغاتی.
 
-معیار iran (قابلیت ساخت و استفاده در ایران):
-۹-۱۰: به‌راحتی در ایران قابل ساخت است، بازار ایرانی روشن دارد و نمونه‌ی جاافتاده‌ی ایرانی ندارد.
-۷-۸: قابل ساخت است با کمی بومی‌سازی؛ بازار دارد.
-۵-۶: شدنی ولی سخت؛ وابستگی به پرداخت/سرویس خارجی، مجوز یا بازار کوچک.
-۳-۴: تقریباً نشدنی در ایران یا نمونه‌ی جاافتاده‌ی ایرانی دارد.
-۰-۲: وابسته به قانون/بانک/زیرساخت خارجی دست‌نیافتنی، یا محصول غول فناوری.
+{IRAN_RUBRIC}
 
-مثال لنگر: یک ابزار AI نو که کار تکراری کسب‌وکارهای کوچک را خودکار می‌کند و در ایران مشابه ندارد ≈ idea 8, iran 8.
-یک اپ مدیریت کار معمولی دیگر ≈ idea 5, iran 6. سرویس پرداخت آمریکایی ≈ iran 2.
+مثال لنگر: یک ابزار AI نو که کار تکراری کسب‌وکارهای کوچک را خودکار می‌کند، به پرداخت/داده‌ی محلی نیاز دارد و در ایران مشابه ندارد ≈ idea 8, iran 8.
+ابزار متن‌باز ذخیره‌ی سایت‌ها که کاربر ایرانی همین نسخه را استفاده می‌کند ≈ iran 3 تا 4، هرچقدر هم ساختش آسان باشد.
+یک اپ مدیریت کار معمولی دیگر ≈ idea 5, iran 5. سرویس پرداخت آمریکایی ≈ iran 2.
 
 فقط JSON برگردان: {{"idea": عدد, "iran": عدد}}"""
     try:
@@ -430,6 +444,19 @@ def score_product(p):
         return None
 
 
+
+_EMOJI_RE = re.compile(
+    "[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D"
+    "\U0001F1E6-\U0001F1FF]+")
+
+
+def strip_emojis(text):
+    """Remove emojis so every explanatory paragraph starts with Persian
+    text and stays right-aligned in Telegram (Soroush, 2026-12-24)."""
+    cleaned = _EMOJI_RE.sub("", text)
+    return "\n".join(line.strip() for line in cleaned.splitlines()).strip()
+
+
 def write_post(p):
     votes_line = f"رأی در Product Hunt: {p['votes']}" if p.get("votes") else ""
     if model is None:
@@ -444,10 +471,10 @@ def write_post(p):
 قالب دقیق:
 **{p['name']}**
 یک جمله: این محصول چیست و چه مشکلی را حل می‌کند.
-💡 چرا جالب است: ۲ جمله.
-🇮🇷 فرصت در ایران: ۲ جمله درباره‌ی نسخه‌ی ایرانی و بازارش.
-⚠️ مانع اصلی: ۱ جمله.
-فارسی روان، بدون هشتگ، بدون لینک. کل متن حداکثر ۹۰۰ کاراکتر باشد."""
+چرا جالب است: ۲ جمله.
+فرصت در ایران: ۲ جمله درباره‌ی نسخه‌ی ایرانی و بازارش.
+مانع اصلی: ۱ جمله.
+فارسی روان، بدون هشتگ، بدون لینک و بدون هیچ ایموجی؛ هر بند توضیحی باید با متن فارسی شروع شود تا راست‌چین بماند. کل متن حداکثر ۹۰۰ کاراکتر باشد."""
         try:
             body = gemini_generate(prompt, temperature=0.4).strip()
         except Exception as e:
@@ -455,11 +482,11 @@ def write_post(p):
             body = f"**{p['name']}**\n{p['tagline']}"
     month_label = ""
     if p.get("backfill_month"):
-        month_label = f"\n\n🏆 منتخب {p['backfill_month']} در Product Hunt"
+        month_label = f"\n\nمنتخب {p['backfill_month']} در Product Hunt"
     links = f"\n\n[Product Hunt]({p['url']})" if p["url"] else ""
     if p.get("website"):
         links += f" | [وب‌سایت]({p['website']})"
-    return f"{body}{month_label}{links}\n@{CHANNEL_USERNAME}"
+    return f"{strip_emojis(body)}{month_label}{links}\n@{CHANNEL_USERNAME}"
 
 
 # ---------- telegram ----------
