@@ -946,3 +946,136 @@ SENT	ph-1383031	PlanMyShaadi.ai
 SENT	ph-1383031	PlanMyShaadi.ai
 SENT	ph-1332575	Pakiv
 SENT	ph-1382899	Dublair
+REJECTED	ph-1386227	Intown
+REJECTED	ph-1381354	Look Twice
+REJECTED	ph-1384412	Kiwy
+REJECTED	ph-1383706	Yup Its Me
+REJECTED	ph-1383706	Yup Its Me
+REJECTED	ph-1384052	Vercel AI Gateway Batch
+REJECTED	ph-1384052	Vercel AI Gateway Batch
+REJECTED	ph-1384361	Tax Snap Pro
+REJECTED	ph-1384361	Tax Snap Pro
+REJECTED	ph-1385495	PayGoblin
+REJECTED	ph-1384361	Tax Snap Pro
+REJECTED	ph-1382747	Skate the Rideau Canal
+REJECTED	ph-1382747	Skate the Rideau Canal
+REJECTED	ph-1382713	NameLabs
+REJECTED	ph-1386300	ContentFlow Dynamic Blocks & Journeys
+REJECTED	ph-1384490	Celebrate My Year
+REJECTED	ph-1384232	Sanderling
+REJECTED	ph-1386903	Help
+REJECTED	ph-1384171	miuAgent
+REJECTED	ph-1259002	AIWriteBook
+REJECTED	ph-1367567	World Model for Agentic Commerce
+REJECTED	ph-1386062	Claude Cross-Project Messaging
+REJECTED	ph-1386770	ZigZag
+REJECTED	ph-1386818	Willow Notetaker for iOS
+REJECTED	ph-1385486	visiongrep
+REJECTED	ph-1386869	ChapterBind
+REJECTED	ph-1386041	Axiom
+REJECTED	ph-1385602	Suhi
+REJECTED	ph-1379932	OpenVibeCut
+REJECTED	ph-1385602	Suhi
+REJECTED	ph-1385412	Snitch v2
+REJECTED	ph-1341647	MONA Fitness
+REJECTED	ph-1384109	AquaTrace
+REJECTED	ph-1380163	TruthLoop AI
+REJECTED	ph-1380163	TruthLoop AI
+REJECTED	ph-1384109	AquaTrace
+REJECTED	ph-1380163	TruthLoop AI
+REJECTED	ph-1383451	LeakCheck
+REJECTED	ph-1377583	Bucina
+REJECTED	ph-1385911	Replit Voice
+REJECTED	ph-1384673	Grow Global
+REJECTED	ph-1355377	Vigill
+REJECTED	ph-1377583	Bucina
+REJECTED	ph-1385911	Replit Voice
+REJECTED	ph-1373255	noswitch
+REJECTED	ph-1384673	Grow Global
+REJECTED	ph-1379692	Trivia Nations
+REJECTED	ph-1379692	Trivia Nations
+REJECTED	ph-1382713	NameLabs
+REJECTED	ph-1337438	AimYear
+REJECTED	ph-1286473	Be Outside
+REJECTED	ph-1384812	CommitReel
+REJECTED	ph-1386372	Simple Beats
+REJECTED	ph-1385846	WeekToDo 3
+REJECTED	ph-1385846	WeekToDo 3
+REJECTED	ph-1386244	WarrantyDesk
+REJECTED	ph-1386886	The World's Biggest Billboard
+REJECTED	ph-1386886	The World's Biggest Billboard
+REJECTED	ph-1385846	WeekToDo 3
+REJECTED	ph-1384068	flipgram
+REJECTED	ph-1379705	Team Glow
+REJECTED	ph-1383833	Group Fit Trainer
+REJECTED	ph-1383991	GharCart
+REJECTED	ph-1383833	Group Fit Trainer
+REJECTED	ph-1382747	Skate the Rideau Canal
+REJECTED	ph-1383833	Group Fit Trainer
+REJECTED	ph-1380767	Admiru
+REJECTED	ph-1386456	Cozy Diary: Journal with Lock
+REJECTED	ph-1363178	Year in Review
+REJECTED	ph-1382877	Rabbit Web Performance
+REJECTED	ph-1386244	WarrantyDesk
+REJECTED	ph-1382877	Rabbit Web Performance
+REJECTED	ph-1381140	Domain Brainstormer
+REJECTED	ph-1381140	Domain Brainstormer
+REJECTED	ph-1369796	NotClass
+REJECTED	ph-1384795	Sikau
+REJECTED	ph-1363592	Linear Reviews
+REJECTED	ph-1384930	OpenArch3D
+REJECTED	ph-1384930	OpenArch3D
+REJECTED	ph-1383920	CN Android Optimizer
+REJECTED	ph-1384930	OpenArch3D
+REJECTED	ph-1369654	AI Engineering from Scratch
+REJECTED	ph-1385815	Theta
+REJECTED	ph-1385450	Dashpop
+REJECTED	ph-1341647	MONA Fitness
+REJECTED	ph-1383920	CN Android Optimizer
+REJECTED	ph-1384231	Jatraa
+REJECTED	ph-1384896	Medicyn 2.0
+REJECTED	ph-1384930	OpenArch3D
+REJECTED	ph-1378567	Filebelt
+REJECTED	ph-1379015	Notchme
+REJECTED	ph-1386475	MuteRoom
+REJECTED	ph-1381777	Septuple
+REJECTED	ph-1386475	MuteRoom
+REJECTED	ph-1382356	Sessions Bridge
+REJECTED	ph-1385352	DiskSlim AI
+REJECTED	ph-1385905	Baseline
+REJECTED	ph-1385933	ChessElse
+REJECTED	ph-1374150	School Ease
+REJECTED	ph-1384873	Routewrap
+REJECTED	ph-1384873	Routewrap
+REJECTED	ph-1385417	Founder Council AI
+REJECTED	ph-1355377	Vigill
+REJECTED	ph-1355377	Vigill
+REJECTED	ph-1384682	Stare
+REJECTED	ph-1384231	Jatraa
+REJECTED	ph-1384231	Jatraa
+REJECTED	ph-1386711	Codeness
+REJECTED	ph-1384331	Falcavo
+REJECTED	ph-1385214	Palm: Widget Maker & AI Apps
+REJECTED	ph-1376384	Conjuro
+REJECTED	ph-1375497	Lanes by Polylane
+REJECTED	ph-1386334	Grind
+REJECTED	ph-1386334	Grind
+REJECTED	ph-1386372	Simple Beats
+REJECTED	ph-1383956	Rosply 2
+REJECTED	ph-1355716	Orca
+REJECTED	ph-1384969	MacPad
+REJECTED	ph-1386489	Latchy
+REJECTED	ph-1386300	ContentFlow Dynamic Blocks & Journeys
+REJECTED	ph-1384490	Celebrate My Year
+REJECTED	ph-1386300	ContentFlow Dynamic Blocks & Journeys
+REJECTED	ph-1384490	Celebrate My Year
+SENT	ph-1385262	AI Visibility by Screpy
+SENT	ph-1377836	Mole Marketer
+SENT	ph-1386669	Doppio
+SENT	ph-1383181	Blurt
+SENT	ph-1386464	CodeRocket Core
+SENT	ph-1386464	CodeRocket Core
+SENT	ph-1386331	Owlixi
+SENT	ph-1386331	Owlixi
+SENT	ph-1383920	CN Android Optimizer
+SENT	ph-1386932	Gloma
